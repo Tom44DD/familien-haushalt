@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import webpush from "web-push";
+import { sendNotification, setVapidDetails } from "web-push";
 import { createClient } from "@supabase/supabase-js";
 
 const VAPID_PUBLIC = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
@@ -8,7 +8,7 @@ const VAPID_SUBJECT = process.env.VAPID_SUBJECT ?? "mailto:admin@example.com";
 const CRON_SECRET = process.env.CRON_SECRET ?? "";
 
 if (VAPID_PUBLIC && VAPID_PRIVATE) {
-  webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
+  setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
 }
 
 function isAuthorized(req: Request): boolean {
@@ -83,7 +83,7 @@ export async function GET(req: Request) {
   await Promise.all(
     (subs ?? []).map(async (sub) => {
       try {
-        await webpush.sendNotification(
+        await sendNotification(
           {
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },
