@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { sendNotification, setVapidDetails } from "web-push";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 function normalizeVapidSubject(raw: string): string {
   const trimmed = raw.trim();
@@ -31,6 +31,115 @@ function isAuthorized(req: Request): boolean {
   );
 }
 
+type PendingCounts = {
+  pendingApprovals: number;
+  openTasks: number;
+  source: "household_state" | "normalized_tables" | "none";
+};
+
+function countFromStatusLists(
+  tasks: Array<{ status?: string }>,
+  redemptions: Array<{ status?: string }>
+): Omit<PendingCounts, "source"> {
+  const openTasks = tasks.filter(
+    (t) =>
+      t.status === "open" ||
+      t.status === "assigned" ||
+      t.status === "pending" ||
+      t.status === "todo"
+  ).length;
+
+  const pendingTaskApprovals = tasks.filter(
+    (t) =>
+      t.status === "completed" ||
+      t.status === "pending_approval" ||
+      t.status === "awaiting_approval"
+  ).length;
+
+  const pendingRedemptions = redemptions.filter(
+    (r) =>
+      r.status === "requested" ||
+      r.status === "pending" ||
+      r.status === "pending_approval"
+  ).length;
+
+  return {
+    openTasks,
+    pendingApprovals: pendingTaskApprovals + pendingRedemptions,
+  };
+}
+
+async function getPendingCounts(
+  supabase: SupabaseClient,
+  householdId: string
+): Promise<PendingCounts> {
+  // 1) Normalisierte Tabellen prüfen
+  const [choreRes, householdTasksRes, redemptionsRes] = await Promise.all([
+    supabase
+      .from("chore_tasks")
+      .select("status")
+      .eq("household_id", householdId),
+    supabase
+      .from("household_tasks")
+      .select("status")
+      .eq("household_id", householdId),
+    supabase
+      .from("reward_redemptions")
+      .select("status")
+      .eq("household_id", householdId),
+  ]);
+
+  const hasNormalizedError =
+    Boolean(choreRes.error) && Boolean(householdTasksRes.error);
+
+  if (!hasNormalizedError) {
+    const tasks = [
+      ...(choreRes.error ? [] : (choreRes.data ?? [])),
+      ...(householdTasksRes.error ? [] : (householdTasksRes.data ?? [])),
+    ];
+    const redemptions = redemptionsRes.error ? [] : (redemptionsRes.data ?? []);
+
+    if (tasks.length > 0 || redemptions.length > 0) {
+      return {
+        ...countFromStatusLists(tasks, redemptions),
+        source: "normalized_tables",
+      };
+    }
+  }
+
+  // 2) Fallback: household_state (JSON-Blob)
+  const stateRes = await supabase
+    .from("household_state")
+    .select("state")
+    .eq("household_id", householdId)
+    .maybeSingle();
+
+  if (!stateRes.error && stateRes.data?.state) {
+    const state = stateRes.data.state as {
+      tasks?: Array<{ status?: string }>;
+      chores?: Array<{ status?: string }>;
+      redemptions?: Array<{ status?: string }>;
+    };
+    const tasks = [
+      ...(Array.isArray(state.tasks) ? state.tasks : []),
+      ...(Array.isArray(state.chores) ? state.chores : []),
+    ];
+    const redemptions = Array.isArray(state.redemptions) ? state.redemptions : [];
+
+    return {
+      ...countFromStatusLists(tasks, redemptions),
+      source: "household_state",
+    };
+  }
+
+  // Wenn Tabellen existieren, aber leer sind -> kein Blind-Versand
+  if (!hasNormalizedError || !redemptionsRes.error) {
+    return { pendingApprovals: 0, openTasks: 0, source: "normalized_tables" };
+  }
+
+  return { pendingApprovals: 0, openTasks: 0, source: "none" };
+}
+
 export async function GET(req: Request) {
   if (!isAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -57,19 +166,56 @@ export async function GET(req: Request) {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  // Optional: falls ihr einen persistierten State in Supabase habt, hier auswerten
-  // und nur bei offenen Aufgaben / Redemptions senden.
+  const counts = await getPendingCounts(supabase, householdId);
+
+  if (counts.source === "none") {
+    return NextResponse.json({
+      ok: true,
+      mode,
+      sent: 0,
+      cleaned: 0,
+      skipped: "no_state_source",
+      counts,
+    });
+  }
+
+  if (mode === "parent_pending" && counts.pendingApprovals === 0) {
+    return NextResponse.json({
+      ok: true,
+      mode,
+      sent: 0,
+      cleaned: 0,
+      skipped: "no_pending_approvals",
+      counts,
+    });
+  }
+
+  if (
+    mode !== "parent_pending" &&
+    counts.openTasks === 0 &&
+    counts.pendingApprovals === 0
+  ) {
+    return NextResponse.json({
+      ok: true,
+      mode,
+      sent: 0,
+      cleaned: 0,
+      skipped: "nothing_open",
+      counts,
+    });
+  }
+
   const payload =
     mode === "parent_pending"
       ? {
           title: "Haushalt – Freigaben prüfen",
-          body: "Es warten ggf. erledigte Aufgaben oder Wünsche auf eure Bestätigung.",
+          body: `${counts.pendingApprovals} erledigte Aufgabe(n) oder Wunsch/Wünsche warten auf Bestätigung.`,
           tag: "cron-parent-pending",
           url: "/",
         }
       : {
           title: "Tages-Check Haushalt",
-          body: "Schau kurz in die App, ob noch Aufgaben oder Belohnungen offen sind.",
+          body: `${counts.openTasks} offene Aufgabe(n) und ${counts.pendingApprovals} Freigabe(n) im Haushalt.`,
           tag: "cron-daily-digest",
           url: "/",
         };
@@ -118,5 +264,11 @@ export async function GET(req: Request) {
     await supabase.from("push_subscriptions").delete().in("id", staleIds);
   }
 
-  return NextResponse.json({ ok: true, mode, sent, cleaned: staleIds.length });
+  return NextResponse.json({
+    ok: true,
+    mode,
+    sent,
+    cleaned: staleIds.length,
+    counts,
+  });
 }

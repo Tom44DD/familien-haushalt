@@ -7,17 +7,20 @@ type NotifyBody =
       event: "task_completed";
       actorName: string;
       taskTitle: string;
+      householdId?: string;
     }
   | {
       event: "reward_requested";
       actorName: string;
       label: string;
+      householdId?: string;
     }
   | {
       event: "task_assigned";
       assigneeId: string;
       taskTitle: string;
       assignedBy: string;
+      householdId?: string;
     };
 
 function normalizeVapidSubject(raw: string): string {
@@ -34,12 +37,26 @@ const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
 const VAPID_SUBJECT = normalizeVapidSubject(
   process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
 );
+const NOTIFY_SECRET = process.env.PUSH_NOTIFY_SECRET ?? process.env.CRON_SECRET ?? "";
 
 if (VAPID_PUBLIC && VAPID_PRIVATE) {
   setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
 }
 
+function isAuthorized(req: Request): boolean {
+  if (!NOTIFY_SECRET) return false;
+  const authHeader = req.headers.get("authorization");
+  const headerSecret = req.headers.get("x-push-secret");
+  return (
+    authHeader === `Bearer ${NOTIFY_SECRET}` || headerSecret === NOTIFY_SECRET
+  );
+}
+
 export async function POST(req: Request) {
+  if (!isAuthorized(req)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   if (!VAPID_PUBLIC || !VAPID_PRIVATE) {
     return NextResponse.json({ error: "VAPID not configured" }, { status: 500 });
   }
@@ -50,10 +67,22 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Supabase service key missing" }, { status: 500 });
   }
 
-  const body = (await req.json()) as NotifyBody;
-  const supabase = createClient(supabaseUrl, serviceKey);
+  let body: NotifyBody;
+  try {
+    body = (await req.json()) as NotifyBody;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
 
-  let query = supabase.from("push_subscriptions").select("id, endpoint, p256dh, auth");
+  const supabase = createClient(supabaseUrl, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const householdId = body.householdId ?? "default";
+  let query = supabase
+    .from("push_subscriptions")
+    .select("id, endpoint, p256dh, auth")
+    .eq("household_id", householdId);
   let payload = { title: "Haushalt", body: "", tag: "household", url: "/" };
 
   if (body.event === "task_completed") {
@@ -80,6 +109,8 @@ export async function POST(req: Request) {
       tag: `task-assigned-${body.assigneeId}`,
       url: "/",
     };
+  } else {
+    return NextResponse.json({ error: "Unsupported event" }, { status: 400 });
   }
 
   const { data: subs, error } = await query;
@@ -88,6 +119,8 @@ export async function POST(req: Request) {
   }
 
   const staleIds: string[] = [];
+  let sent = 0;
+
   await Promise.all(
     (subs ?? []).map(async (sub) => {
       try {
@@ -98,6 +131,7 @@ export async function POST(req: Request) {
           },
           JSON.stringify(payload)
         );
+        sent += 1;
       } catch (err: unknown) {
         const statusCode =
           typeof err === "object" && err !== null && "statusCode" in err
@@ -114,5 +148,5 @@ export async function POST(req: Request) {
     await supabase.from("push_subscriptions").delete().in("id", staleIds);
   }
 
-  return NextResponse.json({ sent: (subs ?? []).length - staleIds.length });
+  return NextResponse.json({ ok: true, sent, cleaned: staleIds.length });
 }
