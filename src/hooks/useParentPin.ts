@@ -47,6 +47,20 @@ export function useParentPin(onUnlockSuccess?: (memberId: string) => void) {
     setPinError("");
   }, []);
 
+  const resetPinToSetup = useCallback(() => {
+    try {
+      window.localStorage.removeItem(PIN_HASH_KEY);
+      window.sessionStorage.removeItem(PARENT_UNLOCK_KEY);
+    } catch {
+      // Ignorieren bei Storage-Restriktionen
+    }
+    setPinHash(null);
+    setParentUnlocked(false);
+    setPinInput("");
+    setPinError("");
+    setPinModalMode("setup");
+  }, []);
+
   const submitPin = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
@@ -94,6 +108,7 @@ export function useParentPin(onUnlockSuccess?: (memberId: string) => void) {
     pinError,
     openPinForMember,
     closePinModal,
+    resetPinToSetup,
     submitPin,
     lockParentMode,
   };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
 import { CreateTaskForm } from "@/components/CreateTaskForm";
 import { HouseholdHeader } from "@/components/HouseholdHeader";
@@ -13,7 +13,38 @@ import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { useHouseholdAuth } from "@/hooks/useHouseholdAuth";
 import { useHouseholdSync } from "@/hooks/useHouseholdSync";
 import { useParentPin } from "@/hooks/useParentPin";
-import { Cadence, ChoreTask, RewardType } from "@/types/household";
+import { Cadence, ChoreTask, HouseholdState, RewardType } from "@/types/household";
+
+const EMAIL_TO_MEMBER_ID: Record<string, string> = {
+  // Exakte Supabase-Login-E-Mails in Kleinschreibung eintragen, z. B.:
+  // "deine-adresse@example.com": "tom",
+  // "romina-adresse@example.com": "romina",
+};
+
+function mapEmailToMemberId(
+  email: string | null,
+  members: HouseholdState["members"]
+): string | null {
+  if (!email) return null;
+  const normalized = email.trim().toLowerCase();
+
+  const mapped = EMAIL_TO_MEMBER_ID[normalized];
+  if (mapped && members.some((m) => m.id === mapped)) {
+    return mapped;
+  }
+
+  const localPart = normalized.split("@")[0] ?? "";
+  if (localPart.includes("tom") && members.some((m) => m.id === "tom")) {
+    return "tom";
+  }
+  if (localPart.includes("romina") && members.some((m) => m.id === "romina")) {
+    return "romina";
+  }
+  if (localPart.includes("mia") && members.some((m) => m.id === "mia")) {
+    return "mia";
+  }
+  return null;
+}
 
 export default function HomePage() {
   const auth = useHouseholdAuth();
@@ -22,8 +53,24 @@ export default function HomePage() {
 
   const [activeUserId, setActiveUserId] = useState<string>("mia");
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
+  const matchedSessionKeyRef = useRef<string | null>(null);
 
   const pin = useParentPin((memberId) => setActiveUserId(memberId));
+
+  useEffect(() => {
+    const sessionKey = auth.session?.user?.id ?? null;
+    if (!sessionKey) {
+      matchedSessionKeyRef.current = null;
+      return;
+    }
+    if (matchedSessionKeyRef.current === sessionKey) return;
+
+    const mappedId = mapEmailToMemberId(auth.userEmail, state.members);
+    if (mappedId) {
+      matchedSessionKeyRef.current = sessionKey;
+      setActiveUserId(mappedId);
+    }
+  }, [auth.session?.user?.id, auth.userEmail, state.members]);
 
   const activeUser = useMemo(
     () => state.members.find((m) => m.id === activeUserId) ?? state.members[0],
@@ -54,6 +101,7 @@ export default function HomePage() {
   }
 
   function handleSignOut() {
+    matchedSessionKeyRef.current = null;
     pin.lockParentMode();
     setActiveUserId("mia");
     void auth.handleSignOut();
@@ -263,6 +311,7 @@ export default function HomePage() {
           pinError={pin.pinError}
           onPinChange={pin.setPinInput}
           onSubmit={pin.submitPin}
+          onResetPin={pin.resetPinToSetup}
           onClose={pin.closePinModal}
         />
       )}

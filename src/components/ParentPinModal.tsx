@@ -6,6 +6,7 @@ type ParentPinModalProps = {
   pinError: string;
   onPinChange: (value: string) => void;
   onSubmit: (e: React.FormEvent) => void;
+  onResetPin: () => void;
   onClose: () => void;
 };
 
@@ -15,6 +16,7 @@ export function ParentPinModal({
   pinError,
   onPinChange,
   onSubmit,
+  onResetPin,
   onClose,
 }: ParentPinModalProps) {
   return (
@@ -44,20 +46,33 @@ export function ParentPinModal({
           className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-center text-lg tracking-widest"
         />
         {pinError && <p className="text-xs text-rose-400">{pinError}</p>}
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg bg-slate-800 px-3 py-2 text-sm text-slate-300"
-          >
-            Abbrechen
-          </button>
-          <button
-            type="submit"
-            className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950"
-          >
-            Bestätigen
-          </button>
+        <div className="flex items-center justify-between gap-2">
+          {mode === "unlock" ? (
+            <button
+              type="button"
+              onClick={onResetPin}
+              className="text-xs text-slate-400 underline hover:text-slate-200"
+            >
+              PIN zurücksetzen
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg bg-slate-800 px-3 py-2 text-sm text-slate-300"
+            >
+              Abbrechen
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950"
+            >
+              Bestätigen
+            </button>
+          </div>
         </div>
       </form>
     </div>

@@ -83,6 +83,7 @@ export function useHouseholdAuth() {
     supabaseConfigured: Boolean(supabase),
     authReady,
     session,
+    userEmail: session?.user?.email ?? null,
     loginEmail,
     setLoginEmail,
     loginPassword,
