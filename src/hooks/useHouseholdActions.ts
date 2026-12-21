@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import type { CreateTaskInput } from "@/components/CreateTaskForm";
 import type { ChoreTemplate } from "@/data/choreTemplates";
 import type { RewardCatalogItem } from "@/data/rewardCatalog";
@@ -49,7 +49,36 @@ type CommitState = (
   updater: (prev: HouseholdState) => HouseholdState
 ) => void | Promise<void>;
 
+type PushNotifyPayload =
+  | {
+      event: "task_completed";
+      actorName: string;
+      taskTitle: string;
+    }
+  | {
+      event: "reward_requested";
+      actorName: string;
+      label: string;
+    }
+  | {
+      event: "task_assigned";
+      assigneeId: string;
+      taskTitle: string;
+      assignedBy: string;
+    };
+
+function notifyPush(payload: PushNotifyPayload) {
+  if (typeof window === "undefined") return;
+  void fetch("/api/push/notify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    keepalive: true,
+  }).catch(() => {});
+}
+
 type UseHouseholdActionsParams = {
+  state: HouseholdState;
   members: FamilyMember[];
   childMember?: FamilyMember;
   activeUser: FamilyMember;
@@ -61,6 +90,7 @@ type UseHouseholdActionsParams = {
 };
 
 export function useHouseholdActions({
+  state,
   childMember,
   activeUser,
   isParent,
@@ -69,6 +99,9 @@ export function useHouseholdActions({
   onCloseEditModal,
   onResetNotice,
 }: UseHouseholdActionsParams) {
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+
   const actor = useMemo(
     () => ({ id: activeUser.id, name: activeUser.name }),
     [activeUser.id, activeUser.name]
@@ -150,11 +183,23 @@ export function useHouseholdActions({
   const markCompleted = useCallback(
     (taskId: string) => {
       const now = new Date().toISOString();
+      const snapshot = latestStateRef.current;
+      const nextPreview = applyMarkTaskCompleted(snapshot, actor, taskId, now);
+      const taskTitle = snapshot.tasks.find((t) => t.id === taskId)?.title;
+
       void commitState((prev) =>
         applyMarkTaskCompleted(prev, actor, taskId, now)
       );
+
+      if (nextPreview !== snapshot && taskTitle) {
+        notifyPush({
+          event: "task_completed",
+          actorName: activeUser.name,
+          taskTitle,
+        });
+      }
     },
-    [actor, commitState]
+    [activeUser.name, actor, commitState]
   );
 
   const approveTask = useCallback(
@@ -170,11 +215,23 @@ export function useHouseholdActions({
   );
 
   const createTask = useCallback(
-    (input: CreateTaskInput & { streak?: TaskStreakConfig }) =>
-      runParent((prev, now) =>
+    (input: CreateTaskInput & { streak?: TaskStreakConfig }) => {
+      if (!isParent) return;
+      const now = new Date().toISOString();
+      void commitState((prev) =>
         applyCreateTask(prev, actor, input, resolveTemplateArea, now)
-      ),
-    [actor, resolveTemplateArea, runParent]
+      );
+
+      if (input.assigneeId !== "any") {
+        notifyPush({
+          event: "task_assigned",
+          assigneeId: input.assigneeId,
+          taskTitle: input.title,
+          assignedBy: activeUser.name,
+        });
+      }
+    },
+    [activeUser.name, actor, commitState, isParent, resolveTemplateArea]
   );
 
   const applyTemplate = useCallback(
@@ -223,12 +280,30 @@ export function useHouseholdActions({
         streak?: TaskStreakConfig;
       }
     ) => {
-      runParent((prev, now) =>
+      if (!isParent) return;
+      const now = new Date().toISOString();
+      const snapshot = latestStateRef.current;
+      const existingTask = snapshot.tasks.find((t) => t.id === taskId);
+      const shouldNotifyAssignee =
+        patch.assigneeId !== "any" &&
+        existingTask?.assigneeId !== patch.assigneeId;
+
+      void commitState((prev) =>
         applyUpdateTask(prev, actor, taskId, patch, now)
       );
+
+      if (shouldNotifyAssignee) {
+        notifyPush({
+          event: "task_assigned",
+          assigneeId: patch.assigneeId,
+          taskTitle: patch.title,
+          assignedBy: activeUser.name,
+        });
+      }
+
       onCloseEditModal();
     },
-    [actor, onCloseEditModal, runParent]
+    [activeUser.name, actor, commitState, isParent, onCloseEditModal]
   );
 
   const deleteTask = useCallback(
@@ -240,8 +315,7 @@ export function useHouseholdActions({
   );
 
   const runManualReset = useCallback(
-    () =>
-      runParent((prev) => applyManualReset(prev, actor, onResetNotice)),
+    () => runParent((prev) => applyManualReset(prev, actor, onResetNotice)),
     [actor, onResetNotice, runParent]
   );
 
@@ -249,11 +323,29 @@ export function useHouseholdActions({
     (minutes: number) => {
       if (!childMember) return;
       const now = new Date().toISOString();
+      const snapshot = latestStateRef.current;
+      const currentChild =
+        snapshot.members.find((m) => m.id === childMember.id) ?? childMember;
+      const nextPreview = applyRequestScreenTime(
+        snapshot,
+        currentChild,
+        minutes,
+        now
+      );
+
       void commitState((prev) => {
-        const currentChild =
+        const liveChild =
           prev.members.find((m) => m.id === childMember.id) ?? childMember;
-        return applyRequestScreenTime(prev, currentChild, minutes, now);
+        return applyRequestScreenTime(prev, liveChild, minutes, now);
       });
+
+      if (nextPreview !== snapshot) {
+        notifyPush({
+          event: "reward_requested",
+          actorName: childMember.name,
+          label: `${minutes} Min. Handy-Spielzeit`,
+        });
+      }
     },
     [childMember, commitState]
   );
@@ -262,11 +354,29 @@ export function useHouseholdActions({
     (item: RewardCatalogItem) => {
       if (!childMember) return;
       const now = new Date().toISOString();
+      const snapshot = latestStateRef.current;
+      const currentChild =
+        snapshot.members.find((m) => m.id === childMember.id) ?? childMember;
+      const nextPreview = applyRequestReward(
+        snapshot,
+        currentChild,
+        item,
+        now
+      );
+
       void commitState((prev) => {
-        const currentChild =
+        const liveChild =
           prev.members.find((m) => m.id === childMember.id) ?? childMember;
-        return applyRequestReward(prev, currentChild, item, now);
+        return applyRequestReward(prev, liveChild, item, now);
       });
+
+      if (nextPreview !== snapshot) {
+        notifyPush({
+          event: "reward_requested",
+          actorName: childMember.name,
+          label: item.label,
+        });
+      }
     },
     [childMember, commitState]
   );

@@ -9,6 +9,7 @@ import { EditTaskModal } from "@/components/EditTaskModal";
 import { HouseholdHeader } from "@/components/HouseholdHeader";
 import { MemberCards } from "@/components/MemberCards";
 import { ParentPinModal } from "@/components/ParentPinModal";
+import { PushToggleButton } from "@/components/PushToggleButton";
 import { RedemptionList } from "@/components/RedemptionList";
 import { RewardCatalogBar } from "@/components/RewardCatalogBar";
 import { ScreenTimeBar } from "@/components/ScreenTimeBar";
@@ -143,6 +144,7 @@ export default function HomePage() {
   const closeEditModal = useCallback(() => setEditingTaskId(null), []);
 
   const actions = useHouseholdActions({
+    state,
     members,
     childMember,
     activeUser,
@@ -232,6 +234,17 @@ export default function HomePage() {
         }}
         onSignOut={handleSignOut}
       />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <span className="text-xs text-slate-400">
+          Geräte-Benachrichtigungen für{" "}
+          <strong className="text-slate-200">{activeUser.name}</strong>
+        </span>
+        <PushToggleButton
+          activeUser={activeUser}
+          accessToken={auth.session?.access_token ?? null}
+        />
+      </div>
 
       {resetNotice && (
         <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
