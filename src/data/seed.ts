@@ -27,9 +27,9 @@ export const INITIAL_HOUSEHOLD_STATE: HouseholdState = {
       name: "Mia",
       role: "child",
       avatar: "⭐",
-      screenTimeBalanceMin: 15,
-      moneyBalanceEur: 2.5,
-      streakDays: 3,
+      screenTimeBalanceMin: 0,
+      moneyBalanceEur: 0,
+      streakDays: 0,
     },
   ],
   tasks: [

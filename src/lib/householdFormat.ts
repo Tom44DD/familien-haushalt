@@ -34,6 +34,20 @@ function normalizeTemplateArea(value: unknown): ChoreTemplate["area"] {
   return CHORE_TEMPLATES[0]?.area ?? "Zimmer";
 }
 
+function sanitizeStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const trimmed = entry.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
 function sanitizeCustomTemplates(raw: unknown): ChoreTemplate[] {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -169,7 +183,7 @@ export function sanitizeWishGoals(
 
 export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
   if (!raw || typeof raw !== "object") return null;
-  const candidate = raw as Partial<HouseholdState>;
+  const candidate = raw as Partial<HouseholdState> & Record<string, unknown>;
   if (!Array.isArray(candidate.members) || !Array.isArray(candidate.tasks)) {
     return null;
   }
@@ -187,6 +201,9 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
     activityLog: Array.isArray(candidate.activityLog) ? candidate.activityLog : [],
     customTemplates: sanitizeCustomTemplates(candidate.customTemplates),
     customRewardCatalog: sanitizeCustomRewardCatalog(candidate.customRewardCatalog),
+    hiddenDefaultRewardIds: sanitizeStringArray(
+      candidate.hiddenDefaultRewardIds ?? candidate.hidden_default_reward_ids
+    ),
     wishGoals,
     wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
   };

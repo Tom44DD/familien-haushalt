@@ -1,7 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { Cadence, ChoreTask, HouseholdMember, RewardType } from "@/types/household";
+import {
+  Cadence,
+  ChoreTask,
+  HouseholdMember,
+  RewardType,
+  TaskStreakConfig,
+} from "@/types/household";
 
 type EditTaskModalProps = {
   task: ChoreTask;
@@ -16,6 +22,7 @@ type EditTaskModalProps = {
       rewardType: RewardType;
       screenTimeMin: number;
       moneyEur: number;
+      streak?: TaskStreakConfig;
     }
   ) => void;
   onDelete: (taskId: string) => void;
@@ -73,6 +80,12 @@ export function EditTaskModal({
   const [moneyEur, setMoneyEur] = useState(
     initialIsParent ? "0" : String(task.moneyEur)
   );
+  const [streakEnabled, setStreakEnabled] = useState(
+    !initialIsParent && Boolean(task.streak?.enabled)
+  );
+  const [streakTargetDays, setStreakTargetDays] = useState(
+    String(task.streak?.targetDays ?? 7)
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const selectedMember = members.find((m) => m.id === assigneeId);
@@ -85,6 +98,7 @@ export function EditTaskModal({
       setScreenTimeMin("0");
       setMoneyEur("0");
       setRewardType("screen_time_min");
+      setStreakEnabled(false);
     }
   }
 
@@ -100,12 +114,35 @@ export function EditTaskModal({
       moneyEur
     );
 
+    const parsedTarget = Number(streakTargetDays);
+    const safeTargetDays = Number.isFinite(parsedTarget)
+      ? Math.max(1, Math.round(parsedTarget))
+      : 7;
+
+    const nextStreak: TaskStreakConfig | undefined =
+      !isParentAssignee && streakEnabled
+        ? {
+            enabled: true,
+            count: task.streak?.count ?? 0,
+            targetDays: safeTargetDays,
+            lastApprovedDate: task.streak?.lastApprovedDate,
+          }
+        : task.streak
+          ? {
+              enabled: false,
+              count: task.streak.count ?? 0,
+              targetDays: safeTargetDays,
+              lastApprovedDate: task.streak.lastApprovedDate,
+            }
+          : undefined;
+
     onSave(task.id, {
       title: trimmedTitle,
       description: description.trim(),
       cadence,
       assigneeId,
       ...rewards,
+      ...(nextStreak ? { streak: nextStreak } : {}),
     });
   }
 
@@ -194,53 +231,88 @@ export function EditTaskModal({
               Eltern-Aufgaben dienen nur der Koordination und erzeugen kein Guthaben oder Streak.
             </div>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1">
-                <label htmlFor="edit-task-reward" className="block text-xs text-slate-300">
-                  Belohnungstyp
-                </label>
-                <select
-                  id="edit-task-reward"
-                  value={rewardType}
-                  onChange={(e) => setRewardType(e.target.value as RewardType)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
-                >
-                  <option value="screen_time_min">Spielzeit (Min.)</option>
-                  <option value="money_eur">Geld (€)</option>
-                  <option value="both">Beides</option>
-                </select>
+            <>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <label htmlFor="edit-task-reward" className="block text-xs text-slate-300">
+                    Belohnungstyp
+                  </label>
+                  <select
+                    id="edit-task-reward"
+                    value={rewardType}
+                    onChange={(e) => setRewardType(e.target.value as RewardType)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
+                  >
+                    <option value="screen_time_min">Spielzeit (Min.)</option>
+                    <option value="money_eur">Geld (€)</option>
+                    <option value="both">Beides</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="edit-task-min" className="block text-xs text-slate-300">
+                    Minuten
+                  </label>
+                  <input
+                    id="edit-task-min"
+                    type="number"
+                    min={0}
+                    step={5}
+                    value={screenTimeMin}
+                    onChange={(e) => setScreenTimeMin(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="edit-task-eur" className="block text-xs text-slate-300">
+                    Betrag (€)
+                  </label>
+                  <input
+                    id="edit-task-eur"
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={moneyEur}
+                    onChange={(e) => setMoneyEur(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
+                  />
+                </div>
               </div>
 
-              <div className="space-y-1">
-                <label htmlFor="edit-task-min" className="block text-xs text-slate-300">
-                  Minuten
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2.5">
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={streakEnabled}
+                    onChange={(e) => setStreakEnabled(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+                  />
+                  Streak für diese Aufgabe zählen
                 </label>
-                <input
-                  id="edit-task-min"
-                  type="number"
-                  min={0}
-                  step={5}
-                  value={screenTimeMin}
-                  onChange={(e) => setScreenTimeMin(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
-                />
-              </div>
 
-              <div className="space-y-1">
-                <label htmlFor="edit-task-eur" className="block text-xs text-slate-300">
-                  Betrag (€)
-                </label>
-                <input
-                  id="edit-task-eur"
-                  type="number"
-                  min={0}
-                  step={0.5}
-                  value={moneyEur}
-                  onChange={(e) => setMoneyEur(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
-                />
+                <div className="flex items-center gap-3">
+                  {streakEnabled && (
+                    <label className="flex items-center gap-1.5 text-xs text-slate-300">
+                      <span>Ziel:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={streakTargetDays}
+                        onChange={(e) => setStreakTargetDays(e.target.value)}
+                        className="w-16 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+                      />
+                    </label>
+                  )}
+                  {task.streak && (
+                    <span className="text-[11px] text-slate-400">
+                      Aktuell: {task.streak.count} Tage
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
+            </>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3">

@@ -1,0 +1,335 @@
+"use client";
+
+import { useCallback, useMemo } from "react";
+import type { CreateTaskInput } from "@/components/CreateTaskForm";
+import type { ChoreTemplate } from "@/data/choreTemplates";
+import type { RewardCatalogItem } from "@/data/rewardCatalog";
+import type {
+  Cadence,
+  FamilyMember,
+  HouseholdState,
+  RewardType,
+  StreakGoal,
+  TaskStreakConfig,
+  WishGoal,
+} from "@/types/household";
+import {
+  applyDeleteRedemption,
+  applyFulfillRedemption,
+  applyRejectRedemption,
+  applyRequestReward,
+  applyRequestScreenTime,
+  applyRevertFulfilledRedemption,
+} from "./actions/redemptionActions";
+import {
+  applyClaimStreakGoalBonus,
+  applyDeleteCustomRewardItem,
+  applyDeleteStreakGoal,
+  applyDeleteWishGoal,
+  applyHideDefaultRewardItem,
+  applyResetDemo,
+  applySaveCustomRewardItem,
+  applySaveStreakGoal,
+  applySaveWishGoal,
+  applySetActiveWishGoal,
+} from "./actions/rewardActions";
+import {
+  applyApproveTask,
+  applyCreateTask,
+  applyDeleteCustomTemplate,
+  applyDeleteTask,
+  applyManualReset,
+  applyMarkTaskCompleted,
+  applyReopenTask,
+  applySaveCustomTemplate,
+  applyUpdateTask,
+} from "./actions/taskActions";
+
+type CommitState = (
+  updater: (prev: HouseholdState) => HouseholdState
+) => void | Promise<void>;
+
+type UseHouseholdActionsParams = {
+  members: FamilyMember[];
+  childMember?: FamilyMember;
+  activeUser: FamilyMember;
+  isParent: boolean;
+  commitState: CommitState;
+  resolveTemplateArea: (inputArea?: string) => ChoreTemplate["area"];
+  onCloseEditModal: () => void;
+  onResetNotice: (message: string | null) => void;
+};
+
+export function useHouseholdActions({
+  childMember,
+  activeUser,
+  isParent,
+  commitState,
+  resolveTemplateArea,
+  onCloseEditModal,
+  onResetNotice,
+}: UseHouseholdActionsParams) {
+  const actor = useMemo(
+    () => ({ id: activeUser.id, name: activeUser.name }),
+    [activeUser.id, activeUser.name]
+  );
+
+  const runParent = useCallback(
+    (updater: (prev: HouseholdState, now: string) => HouseholdState) => {
+      if (!isParent) return;
+      const now = new Date().toISOString();
+      void commitState((prev) => updater(prev, now));
+    },
+    [commitState, isParent]
+  );
+
+  const saveCustomRewardItem = useCallback(
+    (item: RewardCatalogItem) =>
+      runParent((prev, now) =>
+        applySaveCustomRewardItem(prev, actor, item, now)
+      ),
+    [actor, runParent]
+  );
+
+  const deleteCustomRewardItem = useCallback(
+    (itemId: string) =>
+      runParent((prev, now) =>
+        applyDeleteCustomRewardItem(prev, actor, itemId, now)
+      ),
+    [actor, runParent]
+  );
+
+  const hideDefaultRewardItem = useCallback(
+    (itemId: string) =>
+      runParent((prev, now) =>
+        applyHideDefaultRewardItem(prev, actor, itemId, now)
+      ),
+    [actor, runParent]
+  );
+
+  const saveWishGoal = useCallback(
+    (goal: Omit<WishGoal, "updatedAt">, setAsActive = true) =>
+      runParent((prev, now) =>
+        applySaveWishGoal(prev, actor, goal, setAsActive, now)
+      ),
+    [actor, runParent]
+  );
+
+  const setActiveWishGoal = useCallback(
+    (goalId: string) =>
+      runParent((prev, now) => applySetActiveWishGoal(prev, actor, goalId, now)),
+    [actor, runParent]
+  );
+
+  const deleteWishGoal = useCallback(
+    (goalId: string) =>
+      runParent((prev, now) => applyDeleteWishGoal(prev, actor, goalId, now)),
+    [actor, runParent]
+  );
+
+  const saveStreakGoal = useCallback(
+    (goal: Omit<StreakGoal, "id"> & { id?: string }) =>
+      runParent((prev, now) => applySaveStreakGoal(prev, actor, goal, now)),
+    [actor, runParent]
+  );
+
+  const deleteStreakGoal = useCallback(
+    (goalId: string) =>
+      runParent((prev, now) => applyDeleteStreakGoal(prev, actor, goalId, now)),
+    [actor, runParent]
+  );
+
+  const claimStreakGoalBonus = useCallback(
+    (goalId: string) =>
+      runParent((prev, now) =>
+        applyClaimStreakGoalBonus(prev, actor, goalId, now)
+      ),
+    [actor, runParent]
+  );
+
+  const markCompleted = useCallback(
+    (taskId: string) => {
+      const now = new Date().toISOString();
+      void commitState((prev) =>
+        applyMarkTaskCompleted(prev, actor, taskId, now)
+      );
+    },
+    [actor, commitState]
+  );
+
+  const approveTask = useCallback(
+    (taskId: string) =>
+      runParent((prev, now) => applyApproveTask(prev, actor, taskId, now)),
+    [actor, runParent]
+  );
+
+  const reopenTask = useCallback(
+    (taskId: string) =>
+      runParent((prev, now) => applyReopenTask(prev, actor, taskId, now)),
+    [actor, runParent]
+  );
+
+  const createTask = useCallback(
+    (input: CreateTaskInput & { streak?: TaskStreakConfig }) =>
+      runParent((prev, now) =>
+        applyCreateTask(prev, actor, input, resolveTemplateArea, now)
+      ),
+    [actor, resolveTemplateArea, runParent]
+  );
+
+  const applyTemplate = useCallback(
+    (template: ChoreTemplate) => {
+      createTask({
+        title: template.title,
+        description: template.description,
+        cadence: template.cadence,
+        assigneeId: template.assigneeId,
+        rewardType: template.rewardType,
+        screenTimeMin: template.screenTimeMin,
+        moneyEur: template.moneyEur,
+        saveAsTemplate: false,
+      });
+    },
+    [createTask]
+  );
+
+  const saveCustomTemplate = useCallback(
+    (template: ChoreTemplate) =>
+      runParent((prev, now) =>
+        applySaveCustomTemplate(prev, actor, template, now)
+      ),
+    [actor, runParent]
+  );
+
+  const deleteCustomTemplate = useCallback(
+    (templateId: string) =>
+      runParent((prev, now) =>
+        applyDeleteCustomTemplate(prev, actor, templateId, now)
+      ),
+    [actor, runParent]
+  );
+
+  const updateTask = useCallback(
+    (
+      taskId: string,
+      patch: {
+        title: string;
+        description: string;
+        cadence: Cadence;
+        assigneeId: string;
+        rewardType: RewardType;
+        screenTimeMin: number;
+        moneyEur: number;
+        streak?: TaskStreakConfig;
+      }
+    ) => {
+      runParent((prev, now) =>
+        applyUpdateTask(prev, actor, taskId, patch, now)
+      );
+      onCloseEditModal();
+    },
+    [actor, onCloseEditModal, runParent]
+  );
+
+  const deleteTask = useCallback(
+    (taskId: string) => {
+      runParent((prev, now) => applyDeleteTask(prev, actor, taskId, now));
+      onCloseEditModal();
+    },
+    [actor, onCloseEditModal, runParent]
+  );
+
+  const runManualReset = useCallback(
+    () =>
+      runParent((prev) => applyManualReset(prev, actor, onResetNotice)),
+    [actor, onResetNotice, runParent]
+  );
+
+  const requestScreenTime = useCallback(
+    (minutes: number) => {
+      if (!childMember) return;
+      const now = new Date().toISOString();
+      void commitState((prev) => {
+        const currentChild =
+          prev.members.find((m) => m.id === childMember.id) ?? childMember;
+        return applyRequestScreenTime(prev, currentChild, minutes, now);
+      });
+    },
+    [childMember, commitState]
+  );
+
+  const requestReward = useCallback(
+    (item: RewardCatalogItem) => {
+      if (!childMember) return;
+      const now = new Date().toISOString();
+      void commitState((prev) => {
+        const currentChild =
+          prev.members.find((m) => m.id === childMember.id) ?? childMember;
+        return applyRequestReward(prev, currentChild, item, now);
+      });
+    },
+    [childMember, commitState]
+  );
+
+  const fulfillRedemption = useCallback(
+    (id: string) =>
+      runParent((prev, now) => applyFulfillRedemption(prev, actor, id, now)),
+    [actor, runParent]
+  );
+
+  const rejectRedemption = useCallback(
+    (id: string, reason: string) =>
+      runParent((prev, now) =>
+        applyRejectRedemption(prev, actor, id, reason, now)
+      ),
+    [actor, runParent]
+  );
+
+  const revertFulfilledRedemption = useCallback(
+    (id: string) =>
+      runParent((prev, now) =>
+        applyRevertFulfilledRedemption(prev, actor, id, now)
+      ),
+    [actor, runParent]
+  );
+
+  const deleteRedemption = useCallback(
+    (id: string) =>
+      runParent((prev, now) => applyDeleteRedemption(prev, actor, id, now)),
+    [actor, runParent]
+  );
+
+  const resetDemo = useCallback(
+    () => runParent((prev) => applyResetDemo(prev, actor)),
+    [actor, runParent]
+  );
+
+  return {
+    saveCustomRewardItem,
+    deleteCustomRewardItem,
+    hideDefaultRewardItem,
+    saveWishGoal,
+    setActiveWishGoal,
+    deleteWishGoal,
+    saveStreakGoal,
+    deleteStreakGoal,
+    claimStreakGoalBonus,
+    markCompleted,
+    approveTask,
+    reopenTask,
+    createTask,
+    applyTemplate,
+    saveCustomTemplate,
+    deleteCustomTemplate,
+    updateTask,
+    deleteTask,
+    runManualReset,
+    requestScreenTime,
+    requestReward,
+    fulfillRedemption,
+    rejectRedemption,
+    revertFulfilledRedemption,
+    deleteRedemption,
+    resetDemo,
+  };
+}

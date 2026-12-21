@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Cadence, RewardType } from "@/types/household";
+import { Cadence, RewardType, TaskStreakConfig } from "@/types/household";
 
 export type CreateTaskInput = {
   title: string;
@@ -13,6 +13,7 @@ export type CreateTaskInput = {
   moneyEur: number;
   saveAsTemplate?: boolean;
   templateArea?: string;
+  streak?: TaskStreakConfig;
 };
 
 type CreateTaskFormProps = {
@@ -32,6 +33,8 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
   const [moneyEur, setMoneyEur] = useState<number>(0);
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateArea, setTemplateArea] = useState<string>("Sonstiges");
+  const [streakEnabled, setStreakEnabled] = useState(false);
+  const [streakTargetDays, setStreakTargetDays] = useState<number>(7);
 
   const isParentAssignee = PARENT_ASSIGNEES.has(assigneeId);
 
@@ -41,6 +44,7 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
       setScreenTimeMin(0);
       setMoneyEur(0);
       setRewardType("screen_time_min");
+      setStreakEnabled(false);
     }
   }
 
@@ -59,6 +63,9 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
       : Number.isFinite(moneyEur)
         ? Math.max(0, moneyEur)
         : 0;
+    const safeTargetDays = Number.isFinite(streakTargetDays)
+      ? Math.max(1, Math.round(streakTargetDays))
+      : 7;
 
     onCreate({
       title: trimmedTitle,
@@ -70,11 +77,22 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
       moneyEur: safeEur,
       saveAsTemplate,
       templateArea,
+      ...(!isParentAssignee && streakEnabled
+        ? {
+            streak: {
+              enabled: true,
+              count: 0,
+              targetDays: safeTargetDays,
+            },
+          }
+        : {}),
     });
 
     setTitle("");
     setDescription("");
     setSaveAsTemplate(false);
+    setStreakEnabled(false);
+    setStreakTargetDays(7);
   }
 
   return (
@@ -158,6 +176,34 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
           </>
         )}
       </div>
+
+      {!isParentAssignee && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2.5">
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
+            <input
+              type="checkbox"
+              checked={streakEnabled}
+              onChange={(e) => setStreakEnabled(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+            />
+            Streak für diese Aufgabe zählen
+          </label>
+
+          {streakEnabled && (
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <span>Ziel (Tage):</span>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={streakTargetDays}
+                onChange={(e) => setStreakTargetDays(Number(e.target.value))}
+                className="w-20 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+              />
+            </label>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2.5">
         <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">

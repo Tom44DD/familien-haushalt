@@ -34,6 +34,24 @@ export interface FamilyMember {
   streakDays: number;
 }
 
+export interface TaskStreakConfig {
+  enabled: boolean;
+  count: number;
+  targetDays: number;
+  lastApprovedDate?: string;
+}
+
+export interface StreakGoal {
+  id: string;
+  title: string;
+  targetDays: number;
+  taskId?: string;
+  rewardType: "money_eur" | "screen_time_min";
+  rewardAmount: number;
+  active: boolean;
+  claimedAt?: string;
+}
+
 export interface ChoreTask {
   id: string;
   title: string;
@@ -47,6 +65,7 @@ export interface ChoreTask {
   completedById?: string;
   approvedById?: string;
   updatedAt: string;
+  streak?: TaskStreakConfig;
 }
 
 export interface RewardRedemption {
@@ -80,6 +99,8 @@ export interface HouseholdState {
   activityLog?: ActivityLogEntry[];
   customTemplates?: ChoreTemplate[];
   customRewardCatalog?: RewardCatalogItem[];
+  hiddenDefaultRewardIds?: string[];
   wishGoals?: WishGoal[];
   wishGoal?: WishGoal | null;
+  streakGoals?: StreakGoal[];
 }

@@ -1,40 +1,70 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { REWARD_CATALOG, RewardCatalogItem } from "@/data/rewardCatalog";
 import { FamilyMember } from "@/types/household";
 
 type RewardCatalogBarProps = {
   child: FamilyMember;
   customItems?: RewardCatalogItem[];
-  isParent?: boolean;
+  hiddenDefaultIds?: string[];
+  allowRequest?: boolean;
+  canManage?: boolean;
   onRequestReward: (item: RewardCatalogItem) => void;
   onSaveCustomItem?: (item: RewardCatalogItem) => void;
   onDeleteCustomItem?: (itemId: string) => void;
+  onHideDefaultItem?: (itemId: string) => void;
 };
 
 export function RewardCatalogBar({
   child,
   customItems = [],
-  isParent = false,
+  hiddenDefaultIds = [],
+  allowRequest = true,
+  canManage = false,
   onRequestReward,
   onSaveCustomItem,
   onDeleteCustomItem,
+  onHideDefaultItem,
 }: RewardCatalogBarProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [isStaticDefault, setIsStaticDefault] = useState(false);
+  const [editingIsDefaultOverride, setEditingIsDefaultOverride] = useState(false);
   const [label, setLabel] = useState("");
   const [description, setDescription] = useState("");
   const [type, setType] = useState<RewardCatalogItem["type"]>("money_eur");
   const [amount, setAmount] = useState("5");
 
-  const customIds = new Set(customItems.map((item) => item.id));
-  const items = [...customItems, ...REWARD_CATALOG];
+  const customIds = useMemo(
+    () => new Set(customItems.map((item) => item.id)),
+    [customItems]
+  );
+  const hiddenSet = useMemo(
+    () => new Set(hiddenDefaultIds),
+    [hiddenDefaultIds]
+  );
+  const defaultIds = useMemo(
+    () => new Set(REWARD_CATALOG.map((item) => item.id)),
+    []
+  );
+
+  const items = useMemo(() => {
+    const merged = new Map<string, RewardCatalogItem>();
+    for (const item of customItems) {
+      merged.set(item.id, item);
+    }
+    for (const item of REWARD_CATALOG) {
+      if (hiddenSet.has(item.id)) continue;
+      if (!merged.has(item.id)) {
+        merged.set(item.id, item);
+      }
+    }
+    return Array.from(merged.values());
+  }, [customItems, hiddenSet]);
 
   function openNew() {
     setEditingId(null);
-    setIsStaticDefault(false);
+    setEditingIsDefaultOverride(false);
     setLabel("");
     setDescription("");
     setType("money_eur");
@@ -42,9 +72,10 @@ export function RewardCatalogBar({
     setFormOpen(true);
   }
 
-  function openEdit(item: RewardCatalogItem, isDefault: boolean) {
-    setEditingId(isDefault ? `rw-${Date.now()}` : item.id);
-    setIsStaticDefault(isDefault);
+  function openEdit(item: RewardCatalogItem) {
+    const isDefaultOnly = defaultIds.has(item.id) && !customIds.has(item.id);
+    setEditingId(item.id);
+    setEditingIsDefaultOverride(isDefaultOnly);
     setLabel(item.label);
     setDescription(item.description ?? "");
     setType(item.type);
@@ -59,7 +90,7 @@ export function RewardCatalogBar({
   function closeForm() {
     setFormOpen(false);
     setEditingId(null);
-    setIsStaticDefault(false);
+    setEditingIsDefaultOverride(false);
   }
 
   function handleTypeChange(nextType: RewardCatalogItem["type"]) {
@@ -100,11 +131,13 @@ export function RewardCatalogBar({
         <div>
           <h2 className="text-sm font-semibold text-slate-100">Wunschkatalog</h2>
           <p className="text-xs text-slate-400">
-            Voreinstellungen einlösen – im Elternmodus lassen sich Einträge klonen, bearbeiten oder neu anlegen.
+            {canManage
+              ? "Voreinstellungen und eigene Einträge direkt bearbeiten, anlegen oder ausblenden."
+              : "Wünsche direkt mit Guthaben anfragen."}
           </p>
         </div>
 
-        {isParent && onSaveCustomItem && (
+        {canManage && onSaveCustomItem && (
           <button
             type="button"
             onClick={openNew}
@@ -115,7 +148,7 @@ export function RewardCatalogBar({
         )}
       </div>
 
-      {isParent && formOpen && onSaveCustomItem && (
+      {canManage && formOpen && onSaveCustomItem && (
         <form
           onSubmit={handleSubmit}
           className="grid gap-3 rounded-xl border border-slate-700/80 bg-slate-950 p-3.5 sm:grid-cols-3"
@@ -161,11 +194,11 @@ export function RewardCatalogBar({
           />
           <div className="flex items-center justify-between gap-2 sm:col-span-3">
             <span className="text-[11px] text-slate-400">
-              {isStaticDefault
-                ? "Standard-Eintrag wird als eigene Kopie gespeichert."
+              {editingIsDefaultOverride
+                ? "Änderung überschreibt diese Voreinstellung direkt."
                 : editingId
-                  ? "Eigenen Katalog-Eintrag bearbeiten."
-                  : "Neuen eigenen Katalog-Eintrag hinzufügen."}
+                  ? "Katalog-Eintrag direkt bearbeiten."
+                  : "Neuen Katalog-Eintrag hinzufügen."}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -179,7 +212,7 @@ export function RewardCatalogBar({
                 type="submit"
                 className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
               >
-                {isStaticDefault ? "Als Kopie speichern" : "Speichern"}
+                Speichern
               </button>
             </div>
           </div>
@@ -189,6 +222,7 @@ export function RewardCatalogBar({
       <div className="grid gap-2.5 sm:grid-cols-2">
         {items.map((item) => {
           const isCustom = customIds.has(item.id);
+          const isDefault = defaultIds.has(item.id);
           const canAfford =
             item.type === "screen_time_min"
               ? child.screenTimeBalanceMin >= item.amount
@@ -209,7 +243,7 @@ export function RewardCatalogBar({
                   <p className="truncate text-sm font-medium text-slate-100">{item.label}</p>
                   {isCustom && (
                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                      Eigener
+                      Angepasst
                     </span>
                   )}
                 </div>
@@ -220,32 +254,44 @@ export function RewardCatalogBar({
               </div>
 
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={!canAfford}
-                  onClick={() => onRequestReward(item)}
-                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Anfragen
-                </button>
-
-                {isParent && onSaveCustomItem && (
+                {allowRequest && (
                   <button
                     type="button"
-                    onClick={() => openEdit(item, !isCustom)}
-                    className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500 hover:text-white"
+                    disabled={!canAfford}
+                    onClick={() => onRequestReward(item)}
+                    className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    {isCustom ? "Bearbeiten" : "Klonen"}
+                    Anfragen
                   </button>
                 )}
 
-                {isParent && isCustom && onDeleteCustomItem && (
+                {canManage && onSaveCustomItem && (
+                  <button
+                    type="button"
+                    onClick={() => openEdit(item)}
+                    className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500 hover:text-white"
+                  >
+                    Bearbeiten
+                  </button>
+                )}
+
+                {canManage && isCustom && onDeleteCustomItem && (
                   <button
                     type="button"
                     onClick={() => onDeleteCustomItem(item.id)}
                     className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
                   >
                     Löschen
+                  </button>
+                )}
+
+                {canManage && !isCustom && isDefault && onHideDefaultItem && (
+                  <button
+                    type="button"
+                    onClick={() => onHideDefaultItem(item.id)}
+                    className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
+                  >
+                    Ausblenden
                   </button>
                 )}
               </div>

@@ -8,122 +8,204 @@ type RedemptionListProps = {
   isParent: boolean;
   onFulfill: (id: string) => void;
   onReject: (id: string, reason: string) => void;
+  onRevertFulfilled?: (id: string) => void;
+  onDelete?: (id: string) => void;
 };
+
+function formatAmount(r: RewardRedemption): string {
+  if (r.type === "screen_time_min") {
+    return `${Math.round(r.amount)} Min.`;
+  }
+  return `${Number(r.amount).toFixed(2).replace(".", ",")} €`;
+}
 
 export function RedemptionList({
   redemptions,
   isParent,
   onFulfill,
   onReject,
+  onRevertFulfilled,
+  onDelete,
 }: RedemptionListProps) {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  function startReject(id: string) {
+    setConfirmDeleteId(null);
+    setRejectingId(id);
+    setReason("");
+  }
 
   function submitReject(id: string) {
-    onReject(id, reason.trim() || "Aktuell nicht möglich.");
+    const trimmed = reason.trim() || "Aktuell nicht möglich";
+    onReject(id, trimmed);
     setRejectingId(null);
     setReason("");
   }
 
+  function confirmDelete(id: string) {
+    if (!onDelete) return;
+    onDelete(id);
+    setConfirmDeleteId(null);
+  }
+
   return (
     <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
-      <h2 className="text-sm font-semibold text-slate-100">Einlösungen & Auszahlungen</h2>
+      <div>
+        <h2 className="text-sm font-semibold text-slate-100">Einlösungen & Auszahlungen</h2>
+        <p className="text-xs text-slate-400">
+          Offene Wünsche freigeben, ablehnen, Auszahlungen rückgängig machen oder Einträge löschen.
+        </p>
+      </div>
 
       {redemptions.length === 0 ? (
-        <p className="py-2 text-xs text-slate-400">Noch keine Einlösungen angefragt.</p>
+        <p className="text-xs text-slate-400">Noch keine Einlösungen vorhanden.</p>
       ) : (
-        <ul className="space-y-2">
+        <div className="space-y-2">
           {redemptions.map((item) => {
-            const isRequested = item.status === "requested";
-            const isFulfilled = item.status === "fulfilled";
-            const isRejected = item.status === "rejected";
+            const isConfirmingDelete = confirmDeleteId === item.id;
+            const isRejecting = rejectingId === item.id;
 
             return (
-              <li
+              <div
                 key={item.id}
                 className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-slate-100">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="truncate text-sm font-medium text-slate-100">
                         {item.label}
+                      </p>
+                      <span className="text-xs text-slate-400">
+                        ({formatAmount(item)})
                       </span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          isFulfilled
-                            ? "bg-emerald-500/20 text-emerald-300"
-                            : isRejected
-                            ? "bg-rose-500/20 text-rose-300"
-                            : "bg-amber-500/20 text-amber-300"
-                        }`}
-                      >
-                        {isFulfilled
-                          ? "Ausgezahlt"
-                          : isRejected
-                          ? "Abgelehnt"
-                          : "Offen"}
-                      </span>
+                      {item.status === "requested" && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                          Offen
+                        </span>
+                      )}
+                      {item.status === "fulfilled" && (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                          Ausgezahlt
+                        </span>
+                      )}
+                      {item.status === "rejected" && (
+                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
+                          Abgelehnt
+                        </span>
+                      )}
                     </div>
-                    {isRejected && item.rejectionReason && (
-                      <p className="text-xs text-rose-300/90">
-                        Grund: {item.rejectionReason} (Guthaben erstattet)
+                    {item.status === "rejected" && item.rejectionReason && (
+                      <p className="text-xs text-rose-300/80">
+                        Grund: {item.rejectionReason}
                       </p>
                     )}
                   </div>
 
-                  {isParent && isRequested && rejectingId !== item.id && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onFulfill(item.id)}
-                        className="rounded-lg bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-                      >
-                        Auszahlen
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRejectingId(item.id);
-                          setReason("");
-                        }}
-                        className="rounded-lg border border-rose-500/40 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-500/10"
-                      >
-                        Ablehnen
-                      </button>
+                  {isParent && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.status === "requested" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onFulfill(item.id)}
+                            className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+                          >
+                            Auszahlen
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startReject(item.id)}
+                            className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:border-rose-500/40 hover:text-rose-300"
+                          >
+                            Ablehnen
+                          </button>
+                        </>
+                      )}
+
+                      {item.status === "fulfilled" && onRevertFulfilled && (
+                        <button
+                          type="button"
+                          onClick={() => onRevertFulfilled(item.id)}
+                          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300 hover:bg-amber-500/20"
+                        >
+                          Auszahlung rückgängig
+                        </button>
+                      )}
+
+                      {onDelete && !isConfirmingDelete && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRejectingId(null);
+                            setConfirmDeleteId(item.id);
+                          }}
+                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
+                        >
+                          Löschen
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
 
-                {isParent && isRequested && rejectingId === item.id && (
+                {isParent && isRejecting && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <input
                       type="text"
                       value={reason}
                       onChange={(e) => setReason(e.target.value)}
-                      placeholder="Grund für Ablehnung (optional)"
-                      className="min-w-[200px] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-rose-400"
+                      placeholder="Grund (optional)"
+                      className="min-w-[180px] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
                     />
                     <button
                       type="button"
                       onClick={() => submitReject(item.id)}
-                      className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                      className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-400"
                     >
-                      Bestätigen
+                      Ablehnen & erstatten
                     </button>
                     <button
                       type="button"
                       onClick={() => setRejectingId(null)}
-                      className="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-200"
+                      className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300"
                     >
                       Abbrechen
                     </button>
                   </div>
                 )}
-              </li>
+
+                {isParent && isConfirmingDelete && onDelete && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs">
+                    <span className="text-rose-200">
+                      {item.status === "requested"
+                        ? "Eintrag löschen und Guthaben an das Kind erstatten?"
+                        : "Eintrag endgültig löschen?"}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => confirmDelete(item.id)}
+                        className="rounded-lg bg-rose-500 px-3 py-1 font-medium text-white hover:bg-rose-400"
+                      >
+                        Ja, löschen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300"
+                      >
+                        Abbrechen
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             );
           })}
-        </ul>
+        </div>
       )}
     </section>
   );

@@ -61,6 +61,7 @@ type HouseholdMetaRow = {
   activity_log?: ActivityLogEntry[] | null;
   custom_templates?: ChoreTemplate[] | null;
   custom_reward_catalog?: RewardCatalogItem[] | null;
+  hidden_default_reward_ids?: string[] | null;
   wish_goals?: WishGoal[] | null;
   wish_goal?: WishGoal | null;
 };
@@ -68,6 +69,20 @@ type HouseholdMetaRow = {
 function normalizeRedemptionStatus(value: unknown): RedemptionStatus {
   if (value === "fulfilled" || value === "rejected") return value;
   return "requested";
+}
+
+function normalizeStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const trimmed = entry.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
 }
 
 function normalizeActivityLog(value: unknown): ActivityLogEntry[] {
@@ -152,36 +167,30 @@ function normalizeCustomTemplates(value: unknown): ChoreTemplate[] {
     .filter((tpl) => tpl.title.length > 0);
 }
 
+function createEmptyState(): HouseholdState {
+  return {
+    ...INITIAL_HOUSEHOLD_STATE,
+    customTemplates: [],
+    customRewardCatalog: [],
+    hiddenDefaultRewardIds: [],
+    wishGoals: [],
+    wishGoal: null,
+  };
+}
+
 export function loadLocalHouseholdState(): HouseholdState {
   if (typeof window === "undefined") {
-    return {
-      ...INITIAL_HOUSEHOLD_STATE,
-      customTemplates: [],
-      customRewardCatalog: [],
-      wishGoals: [],
-      wishGoal: null,
-    };
+    return createEmptyState();
   }
   try {
     const raw = window.localStorage.getItem(HOUSEHOLD_STORAGE_KEY);
     if (!raw) {
-      return {
-        ...INITIAL_HOUSEHOLD_STATE,
-        customTemplates: [],
-        customRewardCatalog: [],
-        wishGoals: [],
-        wishGoal: null,
-      };
+      return createEmptyState();
     }
-    const parsed = JSON.parse(raw) as Partial<HouseholdState>;
+    const parsed = JSON.parse(raw) as Partial<HouseholdState> &
+      Record<string, unknown>;
     if (!Array.isArray(parsed.members) || !Array.isArray(parsed.tasks)) {
-      return {
-        ...INITIAL_HOUSEHOLD_STATE,
-        customTemplates: [],
-        customRewardCatalog: [],
-        wishGoals: [],
-        wishGoal: null,
-      };
+      return createEmptyState();
     }
     const wishGoals = sanitizeWishGoals(parsed.wishGoals, parsed.wishGoal);
     return {
@@ -197,17 +206,14 @@ export function loadLocalHouseholdState(): HouseholdState {
       activityLog: normalizeActivityLog(parsed.activityLog),
       customTemplates: normalizeCustomTemplates(parsed.customTemplates),
       customRewardCatalog: sanitizeCustomRewardCatalog(parsed.customRewardCatalog),
+      hiddenDefaultRewardIds: normalizeStringArray(
+        parsed.hiddenDefaultRewardIds ?? parsed.hidden_default_reward_ids
+      ),
       wishGoals,
       wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
     };
   } catch {
-    return {
-      ...INITIAL_HOUSEHOLD_STATE,
-      customTemplates: [],
-      customRewardCatalog: [],
-      wishGoals: [],
-      wishGoal: null,
-    };
+    return createEmptyState();
   }
 }
 
@@ -222,6 +228,7 @@ export function saveLocalHouseholdState(state: HouseholdState): void {
         activityLog: normalizeActivityLog(state.activityLog),
         customTemplates: normalizeCustomTemplates(state.customTemplates),
         customRewardCatalog: sanitizeCustomRewardCatalog(state.customRewardCatalog),
+        hiddenDefaultRewardIds: normalizeStringArray(state.hiddenDefaultRewardIds),
         wishGoals,
         wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
       })
@@ -238,6 +245,7 @@ function mapRowsToState(
   activityLog: ActivityLogEntry[],
   customTemplates: ChoreTemplate[],
   customRewardCatalog: RewardCatalogItem[],
+  hiddenDefaultRewardIds: string[],
   wishGoals: WishGoal[]
 ): HouseholdState {
   const members: FamilyMember[] = memberRows.map((m) => ({
@@ -283,6 +291,7 @@ function mapRowsToState(
     activityLog,
     customTemplates,
     customRewardCatalog,
+    hiddenDefaultRewardIds,
     wishGoals,
     wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
   };
@@ -313,7 +322,7 @@ export async function fetchHouseholdStateFromSupabase(
     supabase
       .from("household_state")
       .select(
-        "id, activity_log, custom_templates, custom_reward_catalog, wish_goals, wish_goal"
+        "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, wish_goals, wish_goal"
       )
       .eq("id", HOUSEHOLD_STATE_ID)
       .maybeSingle(),
@@ -339,11 +348,20 @@ export async function fetchHouseholdStateFromSupabase(
   if (metaRes.error) {
     const fallbackMeta = await supabase
       .from("household_state")
-      .select("id, activity_log, custom_templates, wish_goal")
+      .select("id, activity_log, custom_templates, custom_reward_catalog, wish_goals, wish_goal")
       .eq("id", HOUSEHOLD_STATE_ID)
       .maybeSingle();
     if (!fallbackMeta.error) {
       metaRow = fallbackMeta.data as HouseholdMetaRow | null;
+    } else {
+      const legacyMeta = await supabase
+        .from("household_state")
+        .select("id, activity_log, custom_templates, wish_goal")
+        .eq("id", HOUSEHOLD_STATE_ID)
+        .maybeSingle();
+      if (!legacyMeta.error) {
+        metaRow = legacyMeta.data as HouseholdMetaRow | null;
+      }
     }
   }
 
@@ -357,6 +375,13 @@ export async function fetchHouseholdStateFromSupabase(
   const customRewardCatalog = hasCustomCatalogCol
     ? sanitizeCustomRewardCatalog(metaRow?.custom_reward_catalog)
     : localFallback.customRewardCatalog ?? [];
+
+  const hasHiddenDefaultsCol = Boolean(
+    metaRow && Array.isArray(metaRow.hidden_default_reward_ids)
+  );
+  const hiddenDefaultRewardIds = hasHiddenDefaultsCol
+    ? normalizeStringArray(metaRow?.hidden_default_reward_ids)
+    : localFallback.hiddenDefaultRewardIds ?? [];
 
   const hasWishGoalsColumn = Boolean(metaRow && Array.isArray(metaRow.wish_goals));
   const remoteGoals = sanitizeWishGoals(metaRow?.wish_goals, metaRow?.wish_goal);
@@ -374,6 +399,7 @@ export async function fetchHouseholdStateFromSupabase(
     activityLog,
     customTemplates,
     customRewardCatalog,
+    hiddenDefaultRewardIds,
     wishGoals
   );
 }
@@ -477,6 +503,7 @@ export async function saveHouseholdStateToSupabase(
   const activityLog = normalizeActivityLog(state.activityLog);
   const customTemplates = normalizeCustomTemplates(state.customTemplates);
   const customRewardCatalog = sanitizeCustomRewardCatalog(state.customRewardCatalog);
+  const hiddenDefaultRewardIds = normalizeStringArray(state.hiddenDefaultRewardIds);
   const wishGoals = sanitizeWishGoals(state.wishGoals, state.wishGoal);
   const activeWishGoal = wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null;
 
@@ -488,6 +515,7 @@ export async function saveHouseholdStateToSupabase(
         activity_log: activityLog,
         custom_templates: customTemplates,
         custom_reward_catalog: customRewardCatalog,
+        hidden_default_reward_ids: hiddenDefaultRewardIds,
         wish_goals: wishGoals,
         wish_goal: activeWishGoal,
       },
@@ -502,6 +530,8 @@ export async function saveHouseholdStateToSupabase(
           id: HOUSEHOLD_STATE_ID,
           activity_log: activityLog,
           custom_templates: customTemplates,
+          custom_reward_catalog: customRewardCatalog,
+          wish_goals: wishGoals,
           wish_goal: activeWishGoal,
         },
         { onConflict: "id" }
