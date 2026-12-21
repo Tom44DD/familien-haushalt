@@ -1,0 +1,48 @@
+export type Role = "parent" | "child";
+
+export type Cadence = "daily" | "weekly" | "monthly" | "once";
+
+export type RewardType = "screen_time_min" | "money_eur" | "both";
+
+export type TaskStatus = "open" | "pending_approval" | "approved";
+
+export interface FamilyMember {
+  id: string;
+  name: string;
+  role: Role;
+  avatar: string;
+  screenTimeBalanceMin: number;
+  moneyBalanceEur: number;
+  streakDays: number;
+}
+
+export interface ChoreTask {
+  id: string;
+  title: string;
+  description: string;
+  cadence: Cadence;
+  assigneeId: string | "any";
+  rewardType: RewardType;
+  screenTimeMin: number;
+  moneyEur: number;
+  status: TaskStatus;
+  completedById?: string;
+  approvedById?: string;
+  updatedAt: string;
+}
+
+export interface RewardRedemption {
+  id: string;
+  memberId: string;
+  label: string;
+  type: "screen_time_min" | "money_eur";
+  amount: number;
+  status: "requested" | "fulfilled";
+  createdAt: string;
+}
+
+export interface HouseholdState {
+  members: FamilyMember[];
+  tasks: ChoreTask[];
+  redemptions: RewardRedemption[];
+}
