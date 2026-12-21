@@ -34,12 +34,12 @@ function isAuthorized(req: Request): boolean {
 type PendingCounts = {
   pendingApprovals: number;
   openTasks: number;
-  source: "household_state" | "normalized_tables" | "none";
+  source: "normalized_tables" | "none";
 };
 
 function countFromStatusLists(
-  tasks: Array<{ status?: string }>,
-  redemptions: Array<{ status?: string }>
+  tasks: Array<{ status?: string | null }>,
+  redemptions: Array<{ status?: string | null }>
 ): Omit<PendingCounts, "source"> {
   const openTasks = tasks.filter(
     (t) =>
@@ -70,74 +70,33 @@ function countFromStatusLists(
 }
 
 async function getPendingCounts(
-  supabase: SupabaseClient,
-  householdId: string
+  supabase: SupabaseClient
 ): Promise<PendingCounts> {
-  // 1) Normalisierte Tabellen prüfen
   const [choreRes, householdTasksRes, redemptionsRes] = await Promise.all([
-    supabase
-      .from("chore_tasks")
-      .select("status")
-      .eq("household_id", householdId),
-    supabase
-      .from("household_tasks")
-      .select("status")
-      .eq("household_id", householdId),
-    supabase
-      .from("reward_redemptions")
-      .select("status")
-      .eq("household_id", householdId),
+    supabase.from("chore_tasks").select("status"),
+    supabase.from("household_tasks").select("status"),
+    supabase.from("reward_redemptions").select("status"),
   ]);
 
-  const hasNormalizedError =
-    Boolean(choreRes.error) && Boolean(householdTasksRes.error);
+  const allFailed =
+    Boolean(choreRes.error) &&
+    Boolean(householdTasksRes.error) &&
+    Boolean(redemptionsRes.error);
 
-  if (!hasNormalizedError) {
-    const tasks = [
-      ...(choreRes.error ? [] : (choreRes.data ?? [])),
-      ...(householdTasksRes.error ? [] : (householdTasksRes.data ?? [])),
-    ];
-    const redemptions = redemptionsRes.error ? [] : (redemptionsRes.data ?? []);
-
-    if (tasks.length > 0 || redemptions.length > 0) {
-      return {
-        ...countFromStatusLists(tasks, redemptions),
-        source: "normalized_tables",
-      };
-    }
+  if (allFailed) {
+    return { pendingApprovals: 0, openTasks: 0, source: "none" };
   }
 
-  // 2) Fallback: household_state (JSON-Blob)
-  const stateRes = await supabase
-    .from("household_state")
-    .select("state")
-    .eq("household_id", householdId)
-    .maybeSingle();
+  const tasks = [
+    ...(choreRes.error ? [] : (choreRes.data ?? [])),
+    ...(householdTasksRes.error ? [] : (householdTasksRes.data ?? [])),
+  ];
+  const redemptions = redemptionsRes.error ? [] : (redemptionsRes.data ?? []);
 
-  if (!stateRes.error && stateRes.data?.state) {
-    const state = stateRes.data.state as {
-      tasks?: Array<{ status?: string }>;
-      chores?: Array<{ status?: string }>;
-      redemptions?: Array<{ status?: string }>;
-    };
-    const tasks = [
-      ...(Array.isArray(state.tasks) ? state.tasks : []),
-      ...(Array.isArray(state.chores) ? state.chores : []),
-    ];
-    const redemptions = Array.isArray(state.redemptions) ? state.redemptions : [];
-
-    return {
-      ...countFromStatusLists(tasks, redemptions),
-      source: "household_state",
-    };
-  }
-
-  // Wenn Tabellen existieren, aber leer sind -> kein Blind-Versand
-  if (!hasNormalizedError || !redemptionsRes.error) {
-    return { pendingApprovals: 0, openTasks: 0, source: "normalized_tables" };
-  }
-
-  return { pendingApprovals: 0, openTasks: 0, source: "none" };
+  return {
+    ...countFromStatusLists(tasks, redemptions),
+    source: "normalized_tables",
+  };
 }
 
 export async function GET(req: Request) {
@@ -166,7 +125,7 @@ export async function GET(req: Request) {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  const counts = await getPendingCounts(supabase, householdId);
+  const counts = await getPendingCounts(supabase);
 
   if (counts.source === "none") {
     return NextResponse.json({
