@@ -7,7 +7,7 @@ import {
   subscribeHouseholdChanges,
   upsertHouseholdToSupabase,
 } from "@/lib/householdDb";
-import { sanitizeHouseholdState } from "@/lib/householdFormat";
+import { sanitizeHouseholdState, sanitizeWishGoals } from "@/lib/householdFormat";
 import { getSupabaseClient } from "@/lib/supabase";
 import { HouseholdState } from "@/types/household";
 
@@ -15,14 +15,51 @@ const STORAGE_KEY = "familien_haushalt_v2";
 
 export type SyncStatus = "local" | "syncing" | "live" | "error";
 
+function mergePreservingExtras(
+  incoming: HouseholdState,
+  fallback: HouseholdState
+): HouseholdState {
+  const cleaned = sanitizeHouseholdState(incoming) ?? incoming;
+  const fallbackGoals = sanitizeWishGoals(fallback.wishGoals, fallback.wishGoal);
+  const incomingGoals = sanitizeWishGoals(cleaned.wishGoals, cleaned.wishGoal);
+
+  const resolvedGoals =
+    incomingGoals.length >= fallbackGoals.length ? incomingGoals : fallbackGoals;
+
+  return {
+    ...cleaned,
+    customTemplates:
+      cleaned.customTemplates && cleaned.customTemplates.length > 0
+        ? cleaned.customTemplates
+        : fallback.customTemplates ?? [],
+    wishGoals: resolvedGoals,
+    wishGoal: resolvedGoals.find((g) => g.active) ?? resolvedGoals[0] ?? null,
+  };
+}
+
 export function useHouseholdSync(cloudEnabled: boolean) {
   const [state, setState] = useState<HouseholdState>(INITIAL_HOUSEHOLD_STATE);
   const [hydrated, setHydrated] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("local");
   const [syncError, setSyncError] = useState("");
-  const syncInFlightRef = useRef(false);
 
-  // Lokalen Cache beim Start einlesen
+  const stateRef = useRef<HouseholdState>(INITIAL_HOUSEHOLD_STATE);
+  const syncInFlightRef = useRef(false);
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingWritesRef = useRef(0);
+  const lastLocalWriteAtRef = useRef(0);
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const applyLocalState = useCallback((next: HouseholdState) => {
+    stateRef.current = next;
+    setState(next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Quota/Privacy-Mode ignorieren
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
 
@@ -33,9 +70,11 @@ export function useHouseholdSync(cloudEnabled: boolean) {
       try {
         const raw = window.localStorage.getItem(STORAGE_KEY);
         if (raw) {
-          const parsed = sanitizeHouseholdState(JSON.parse(raw));
-          if (parsed && !cancelled) {
-            setState(parsed);
+          const parsed = JSON.parse(raw) as HouseholdState;
+          const merged = mergePreservingExtras(parsed, INITIAL_HOUSEHOLD_STATE);
+          if (!cancelled) {
+            stateRef.current = merged;
+            setState(merged);
           }
         }
       } catch {
@@ -53,27 +92,27 @@ export function useHouseholdSync(cloudEnabled: boolean) {
 
   const reloadFromCloud = useCallback(async () => {
     const client = getSupabaseClient();
-    if (!cloudEnabled || !client || syncInFlightRef.current) return;
-    syncInFlightRef.current = true;
+    if (!cloudEnabled || !client) return;
+    if (syncInFlightRef.current || pendingWritesRef.current > 0) return;
+    if (Date.now() - lastLocalWriteAtRef.current < 1200) return;
 
+    syncInFlightRef.current = true;
     try {
       const remote = await fetchHouseholdFromSupabase(client);
-      if (remote) {
-        const cleaned = sanitizeHouseholdState(remote) ?? remote;
-        setState(cleaned);
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
-        setSyncError("");
-        setSyncStatus("live");
-      }
+      if (!remote || pendingWritesRef.current > 0) return;
+
+      const merged = mergePreservingExtras(remote, stateRef.current);
+      applyLocalState(merged);
+      setSyncError("");
+      setSyncStatus("live");
     } catch (err: unknown) {
       setSyncError(err instanceof Error ? err.message : "Sync fehlgeschlagen");
       setSyncStatus("error");
     } finally {
       syncInFlightRef.current = false;
     }
-  }, [cloudEnabled]);
+  }, [cloudEnabled, applyLocalState]);
 
-  // Initialer Cloud-Fetch + Realtime erst nach Auth
   useEffect(() => {
     if (!hydrated) return;
 
@@ -96,9 +135,8 @@ export function useHouseholdSync(cloudEnabled: boolean) {
       try {
         const remote = await fetchHouseholdFromSupabase(client);
         if (!active || !remote) return;
-        const cleaned = sanitizeHouseholdState(remote) ?? remote;
-        setState(cleaned);
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+        const merged = mergePreservingExtras(remote, stateRef.current);
+        applyLocalState(merged);
         setSyncError("");
         setSyncStatus("live");
       } catch (err: unknown) {
@@ -111,46 +149,52 @@ export function useHouseholdSync(cloudEnabled: boolean) {
     void runInitialSync();
 
     const unsubscribe = subscribeHouseholdChanges(client, () => {
-      if (active) {
+      if (!active) return;
+      if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+      reloadTimerRef.current = setTimeout(() => {
         void reloadFromCloud();
-      }
+      }, 400);
     });
 
     return () => {
       active = false;
+      if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
       unsubscribe();
     };
-  }, [hydrated, cloudEnabled, reloadFromCloud]);
+  }, [hydrated, cloudEnabled, applyLocalState, reloadFromCloud]);
 
   const commitState = useCallback(
     async (updater: (prev: HouseholdState) => HouseholdState) => {
+      const next = updater(stateRef.current);
+      lastLocalWriteAtRef.current = Date.now();
+      applyLocalState(next);
+
       const client = getSupabaseClient();
+      if (!cloudEnabled || !client) return;
 
-      setState((prev) => {
-        const next = updater(prev);
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      pendingWritesRef.current += 1;
+      setSyncStatus("syncing");
 
-        if (cloudEnabled && client) {
-          queueMicrotask(() => {
-            setSyncStatus("syncing");
-          });
-          void upsertHouseholdToSupabase(client, next)
-            .then(() => {
-              setSyncError("");
-              setSyncStatus("live");
-            })
-            .catch((err: unknown) => {
-              setSyncError(
-                err instanceof Error ? err.message : "Speichern fehlgeschlagen"
-              );
-              setSyncStatus("error");
-            });
+      const runWrite = async () => {
+        try {
+          await upsertHouseholdToSupabase(client, stateRef.current);
+          lastLocalWriteAtRef.current = Date.now();
+          setSyncError("");
+          setSyncStatus("live");
+        } catch (err: unknown) {
+          setSyncError(
+            err instanceof Error ? err.message : "Speichern fehlgeschlagen"
+          );
+          setSyncStatus("error");
+        } finally {
+          pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
         }
+      };
 
-        return next;
-      });
+      writeQueueRef.current = writeQueueRef.current.then(runWrite, runWrite);
+      await writeQueueRef.current;
     },
-    [cloudEnabled]
+    [cloudEnabled, applyLocalState]
   );
 
   return {

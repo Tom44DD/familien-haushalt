@@ -1,5 +1,8 @@
 import { SupabaseClient } from "@supabase/supabase-js";
+import { CHORE_TEMPLATES, type ChoreTemplate } from "@/data/choreTemplates";
+import type { RewardCatalogItem } from "@/data/rewardCatalog";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
+import { sanitizeCustomRewardCatalog, sanitizeWishGoals } from "@/lib/householdFormat";
 import {
   ActivityLogEntry,
   Cadence,
@@ -9,6 +12,7 @@ import {
   RewardRedemption,
   RewardType,
   TaskStatus,
+  WishGoal,
 } from "@/types/household";
 
 export const HOUSEHOLD_STORAGE_KEY = "familien-haushalt-state-v1";
@@ -55,6 +59,10 @@ type RedemptionRow = {
 type HouseholdMetaRow = {
   id: string;
   activity_log?: ActivityLogEntry[] | null;
+  custom_templates?: ChoreTemplate[] | null;
+  custom_reward_catalog?: RewardCatalogItem[] | null;
+  wish_goals?: WishGoal[] | null;
+  wish_goal?: WishGoal | null;
 };
 
 function normalizeRedemptionStatus(value: unknown): RedemptionStatus {
@@ -89,15 +97,93 @@ function normalizeActivityLog(value: unknown): ActivityLogEntry[] {
     .slice(0, 50);
 }
 
+function normalizeTemplateArea(value: unknown): ChoreTemplate["area"] {
+  if (typeof value === "string") {
+    const match = CHORE_TEMPLATES.find((t) => t.area === value);
+    if (match) return match.area;
+  }
+  return CHORE_TEMPLATES[0]?.area ?? "Zimmer";
+}
+
+function normalizeCustomTemplates(value: unknown): ChoreTemplate[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (tpl): tpl is Record<string, unknown> =>
+        Boolean(tpl && typeof tpl === "object")
+    )
+    .map((tpl, idx): ChoreTemplate => {
+      const rewardType: RewardType =
+        tpl.rewardType === "money_eur" || tpl.rewardType === "both"
+          ? tpl.rewardType
+          : "screen_time_min";
+      const cadence: Cadence =
+        tpl.cadence === "once" ||
+        tpl.cadence === "daily" ||
+        tpl.cadence === "monthly"
+          ? tpl.cadence
+          : "weekly";
+      const rawMin = Number(tpl.screenTimeMin);
+      const rawEur = Number(tpl.moneyEur);
+
+      return {
+        id:
+          typeof tpl.id === "string" && tpl.id.trim()
+            ? tpl.id
+            : `tpl-custom-${idx}`,
+        title: typeof tpl.title === "string" ? tpl.title.trim() : "",
+        description:
+          typeof tpl.description === "string" ? tpl.description.trim() : "",
+        area: normalizeTemplateArea(tpl.area),
+        cadence,
+        assigneeId:
+          typeof tpl.assigneeId === "string" && tpl.assigneeId.trim()
+            ? tpl.assigneeId
+            : "any",
+        rewardType,
+        screenTimeMin: Number.isFinite(rawMin)
+          ? Math.max(0, Math.round(rawMin))
+          : 0,
+        moneyEur: Number.isFinite(rawEur)
+          ? Math.max(0, Number(rawEur.toFixed(2)))
+          : 0,
+      };
+    })
+    .filter((tpl) => tpl.title.length > 0);
+}
+
 export function loadLocalHouseholdState(): HouseholdState {
-  if (typeof window === "undefined") return INITIAL_HOUSEHOLD_STATE;
+  if (typeof window === "undefined") {
+    return {
+      ...INITIAL_HOUSEHOLD_STATE,
+      customTemplates: [],
+      customRewardCatalog: [],
+      wishGoals: [],
+      wishGoal: null,
+    };
+  }
   try {
     const raw = window.localStorage.getItem(HOUSEHOLD_STORAGE_KEY);
-    if (!raw) return INITIAL_HOUSEHOLD_STATE;
+    if (!raw) {
+      return {
+        ...INITIAL_HOUSEHOLD_STATE,
+        customTemplates: [],
+        customRewardCatalog: [],
+        wishGoals: [],
+        wishGoal: null,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<HouseholdState>;
     if (!Array.isArray(parsed.members) || !Array.isArray(parsed.tasks)) {
-      return INITIAL_HOUSEHOLD_STATE;
+      return {
+        ...INITIAL_HOUSEHOLD_STATE,
+        customTemplates: [],
+        customRewardCatalog: [],
+        wishGoals: [],
+        wishGoal: null,
+      };
     }
+    const wishGoals = sanitizeWishGoals(parsed.wishGoals, parsed.wishGoal);
     return {
       members: parsed.members,
       tasks: parsed.tasks,
@@ -109,20 +195,35 @@ export function loadLocalHouseholdState(): HouseholdState {
           }))
         : [],
       activityLog: normalizeActivityLog(parsed.activityLog),
+      customTemplates: normalizeCustomTemplates(parsed.customTemplates),
+      customRewardCatalog: sanitizeCustomRewardCatalog(parsed.customRewardCatalog),
+      wishGoals,
+      wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
     };
   } catch {
-    return INITIAL_HOUSEHOLD_STATE;
+    return {
+      ...INITIAL_HOUSEHOLD_STATE,
+      customTemplates: [],
+      customRewardCatalog: [],
+      wishGoals: [],
+      wishGoal: null,
+    };
   }
 }
 
 export function saveLocalHouseholdState(state: HouseholdState): void {
   if (typeof window === "undefined") return;
   try {
+    const wishGoals = sanitizeWishGoals(state.wishGoals, state.wishGoal);
     window.localStorage.setItem(
       HOUSEHOLD_STORAGE_KEY,
       JSON.stringify({
         ...state,
         activityLog: normalizeActivityLog(state.activityLog),
+        customTemplates: normalizeCustomTemplates(state.customTemplates),
+        customRewardCatalog: sanitizeCustomRewardCatalog(state.customRewardCatalog),
+        wishGoals,
+        wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
       })
     );
   } catch {
@@ -134,7 +235,10 @@ function mapRowsToState(
   memberRows: MemberRow[],
   taskRows: TaskRow[],
   redemptionRows: RedemptionRow[],
-  activityLog: ActivityLogEntry[]
+  activityLog: ActivityLogEntry[],
+  customTemplates: ChoreTemplate[],
+  customRewardCatalog: RewardCatalogItem[],
+  wishGoals: WishGoal[]
 ): HouseholdState {
   const members: FamilyMember[] = memberRows.map((m) => ({
     id: m.id,
@@ -177,6 +281,10 @@ function mapRowsToState(
     tasks,
     redemptions,
     activityLog,
+    customTemplates,
+    customRewardCatalog,
+    wishGoals,
+    wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
   };
 }
 
@@ -204,7 +312,9 @@ export async function fetchHouseholdStateFromSupabase(
       .order("created_at", { ascending: false }),
     supabase
       .from("household_state")
-      .select("id, activity_log")
+      .select(
+        "id, activity_log, custom_templates, custom_reward_catalog, wish_goals, wish_goal"
+      )
       .eq("id", HOUSEHOLD_STATE_ID)
       .maybeSingle(),
   ]);
@@ -225,10 +335,47 @@ export async function fetchHouseholdStateFromSupabase(
     return null;
   }
 
-  const metaRow = (metaRes.error ? null : metaRes.data) as HouseholdMetaRow | null;
-  const activityLog = normalizeActivityLog(metaRow?.activity_log);
+  let metaRow = (metaRes.error ? null : metaRes.data) as HouseholdMetaRow | null;
+  if (metaRes.error) {
+    const fallbackMeta = await supabase
+      .from("household_state")
+      .select("id, activity_log, custom_templates, wish_goal")
+      .eq("id", HOUSEHOLD_STATE_ID)
+      .maybeSingle();
+    if (!fallbackMeta.error) {
+      metaRow = fallbackMeta.data as HouseholdMetaRow | null;
+    }
+  }
 
-  return mapRowsToState(memberRows, taskRows, redemptionRows, activityLog);
+  const localFallback = loadLocalHouseholdState();
+  const activityLog = normalizeActivityLog(metaRow?.activity_log);
+  const customTemplates = normalizeCustomTemplates(metaRow?.custom_templates);
+
+  const hasCustomCatalogCol = Boolean(
+    metaRow && Array.isArray(metaRow.custom_reward_catalog)
+  );
+  const customRewardCatalog = hasCustomCatalogCol
+    ? sanitizeCustomRewardCatalog(metaRow?.custom_reward_catalog)
+    : localFallback.customRewardCatalog ?? [];
+
+  const hasWishGoalsColumn = Boolean(metaRow && Array.isArray(metaRow.wish_goals));
+  const remoteGoals = sanitizeWishGoals(metaRow?.wish_goals, metaRow?.wish_goal);
+  const localGoals = localFallback.wishGoals ?? [];
+  const wishGoals = hasWishGoalsColumn
+    ? remoteGoals
+    : localGoals.length > remoteGoals.length
+      ? localGoals
+      : remoteGoals;
+
+  return mapRowsToState(
+    memberRows,
+    taskRows,
+    redemptionRows,
+    activityLog,
+    customTemplates,
+    customRewardCatalog,
+    wishGoals
+  );
 }
 
 export async function saveHouseholdStateToSupabase(
@@ -328,14 +475,38 @@ export async function saveHouseholdStateToSupabase(
   }
 
   const activityLog = normalizeActivityLog(state.activityLog);
+  const customTemplates = normalizeCustomTemplates(state.customTemplates);
+  const customRewardCatalog = sanitizeCustomRewardCatalog(state.customRewardCatalog);
+  const wishGoals = sanitizeWishGoals(state.wishGoals, state.wishGoal);
+  const activeWishGoal = wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null;
+
   const { error: metaError } = await supabase
     .from("household_state")
     .upsert(
-      { id: HOUSEHOLD_STATE_ID, activity_log: activityLog },
+      {
+        id: HOUSEHOLD_STATE_ID,
+        activity_log: activityLog,
+        custom_templates: customTemplates,
+        custom_reward_catalog: customRewardCatalog,
+        wish_goals: wishGoals,
+        wish_goal: activeWishGoal,
+      },
       { onConflict: "id" }
     );
-  if (metaError && !metaError.message.includes("activity_log")) {
-    throw metaError;
+
+  if (metaError) {
+    const { error: fallbackError } = await supabase
+      .from("household_state")
+      .upsert(
+        {
+          id: HOUSEHOLD_STATE_ID,
+          activity_log: activityLog,
+          custom_templates: customTemplates,
+          wish_goal: activeWishGoal,
+        },
+        { onConflict: "id" }
+      );
+    if (fallbackError) throw fallbackError;
   }
 }
 

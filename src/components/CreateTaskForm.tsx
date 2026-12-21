@@ -3,19 +3,24 @@
 import { useState } from "react";
 import { Cadence, RewardType } from "@/types/household";
 
+export type CreateTaskInput = {
+  title: string;
+  description: string;
+  cadence: Cadence;
+  assigneeId: string;
+  rewardType: RewardType;
+  screenTimeMin: number;
+  moneyEur: number;
+  saveAsTemplate?: boolean;
+  templateArea?: string;
+};
+
 type CreateTaskFormProps = {
-  onCreate: (input: {
-    title: string;
-    description: string;
-    cadence: Cadence;
-    assigneeId: string;
-    rewardType: RewardType;
-    screenTimeMin: number;
-    moneyEur: number;
-  }) => void;
+  onCreate: (input: CreateTaskInput) => void;
 };
 
 const PARENT_ASSIGNEES = new Set(["tom", "romina"]);
+const TEMPLATE_AREAS = ["Zimmer", "Flur", "Küche", "Bad", "Sonstiges"];
 
 export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
   const [title, setTitle] = useState("");
@@ -25,6 +30,8 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
   const [rewardType, setRewardType] = useState<RewardType>("screen_time_min");
   const [screenTimeMin, setScreenTimeMin] = useState<number>(15);
   const [moneyEur, setMoneyEur] = useState<number>(0);
+  const [saveAsTemplate, setSaveAsTemplate] = useState(false);
+  const [templateArea, setTemplateArea] = useState<string>("Sonstiges");
 
   const isParentAssignee = PARENT_ASSIGNEES.has(assigneeId);
 
@@ -39,7 +46,8 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!title.trim()) return;
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) return;
 
     const safeMin = isParentAssignee
       ? 0
@@ -53,17 +61,20 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
         : 0;
 
     onCreate({
-      title: title.trim(),
+      title: trimmedTitle,
       description: description.trim(),
       cadence,
       assigneeId,
       rewardType: isParentAssignee ? "screen_time_min" : rewardType,
       screenTimeMin: safeMin,
       moneyEur: safeEur,
+      saveAsTemplate,
+      templateArea,
     });
 
     setTitle("");
     setDescription("");
+    setSaveAsTemplate(false);
   }
 
   return (
@@ -147,6 +158,34 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
           </>
         )}
       </div>
+
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2.5">
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
+          <input
+            type="checkbox"
+            checked={saveAsTemplate}
+            onChange={(e) => setSaveAsTemplate(e.target.checked)}
+            className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+          />
+          In Vorlagenkatalog übernehmen
+        </label>
+
+        {saveAsTemplate && (
+          <select
+            aria-label="Bereich für Vorlage"
+            value={templateArea}
+            onChange={(e) => setTemplateArea(e.target.value)}
+            className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200"
+          >
+            {TEMPLATE_AREAS.map((area) => (
+              <option key={area} value={area}>
+                Bereich: {area}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
       <button
         type="submit"
         className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"

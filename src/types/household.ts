@@ -1,3 +1,6 @@
+import type { ChoreTemplate } from "@/data/choreTemplates";
+import type { RewardCatalogItem } from "@/data/rewardCatalog";
+
 export type Role = "parent" | "child";
 
 export type Cadence = "daily" | "weekly" | "monthly" | "once";
@@ -59,9 +62,24 @@ export interface RewardRedemption {
 
 export type Redemption = RewardRedemption;
 
+export interface WishGoal {
+  id: string;
+  title: string;
+  description?: string;
+  imageUrl?: string;
+  type: "money_eur" | "screen_time_min";
+  targetAmount: number;
+  active: boolean;
+  updatedAt: string;
+}
+
 export interface HouseholdState {
   members: FamilyMember[];
   tasks: ChoreTask[];
   redemptions: RewardRedemption[];
   activityLog?: ActivityLogEntry[];
+  customTemplates?: ChoreTemplate[];
+  customRewardCatalog?: RewardCatalogItem[];
+  wishGoals?: WishGoal[];
+  wishGoal?: WishGoal | null;
 }
