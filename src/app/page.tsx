@@ -13,38 +13,8 @@ import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { useHouseholdAuth } from "@/hooks/useHouseholdAuth";
 import { useHouseholdSync } from "@/hooks/useHouseholdSync";
 import { useParentPin } from "@/hooks/useParentPin";
-import { Cadence, ChoreTask, HouseholdState, RewardType } from "@/types/household";
-
-const EMAIL_TO_MEMBER_ID: Record<string, string> = {
-  // Exakte Supabase-Login-E-Mails in Kleinschreibung eintragen, z. B.:
-  // "deine-adresse@example.com": "tom",
-  // "romina-adresse@example.com": "romina",
-};
-
-function mapEmailToMemberId(
-  email: string | null,
-  members: HouseholdState["members"]
-): string | null {
-  if (!email) return null;
-  const normalized = email.trim().toLowerCase();
-
-  const mapped = EMAIL_TO_MEMBER_ID[normalized];
-  if (mapped && members.some((m) => m.id === mapped)) {
-    return mapped;
-  }
-
-  const localPart = normalized.split("@")[0] ?? "";
-  if (localPart.includes("tom") && members.some((m) => m.id === "tom")) {
-    return "tom";
-  }
-  if (localPart.includes("romina") && members.some((m) => m.id === "romina")) {
-    return "romina";
-  }
-  if (localPart.includes("mia") && members.some((m) => m.id === "mia")) {
-    return "mia";
-  }
-  return null;
-}
+import { mapEmailToMemberId } from "@/lib/householdAuthMap";
+import { Cadence, ChoreTask, RewardType } from "@/types/household";
 
 export default function HomePage() {
   const auth = useHouseholdAuth();
