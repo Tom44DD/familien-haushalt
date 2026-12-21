@@ -16,6 +16,7 @@ import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { useHouseholdAuth } from "@/hooks/useHouseholdAuth";
 import { useHouseholdSync } from "@/hooks/useHouseholdSync";
 import { useParentPin } from "@/hooks/useParentPin";
+import { applyDueChoreResets } from "@/lib/choreReset";
 import { mapEmailToMemberId } from "@/lib/householdAuthMap";
 import { Cadence, ChoreTask, RewardType } from "@/types/household";
 
@@ -28,7 +29,9 @@ export default function HomePage() {
   const [activeUserId, setActiveUserId] = useState<string>("mia");
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
   const matchedSessionKeyRef = useRef<string | null>(null);
+  const autoResetSignatureRef = useRef<string | null>(null);
 
   const pin = useParentPin((memberId) => setActiveUserId(memberId));
 
@@ -50,6 +53,26 @@ export default function HomePage() {
       setActiveUserId(mappedId);
     }
   }, [auth.session?.user?.id, auth.userEmail, state.members]);
+
+  useEffect(() => {
+    if (!mounted) return;
+
+    const signature = state.tasks
+      .map((t) => `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}`)
+      .join("|");
+
+    if (autoResetSignatureRef.current === signature) return;
+    autoResetSignatureRef.current = signature;
+
+    const { resetCount } = applyDueChoreResets(state.tasks);
+    if (resetCount > 0) {
+      setResetNotice(`${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`);
+      void commitState((prev) => {
+        const result = applyDueChoreResets(prev.tasks);
+        return result.resetCount > 0 ? { ...prev, tasks: result.tasks } : prev;
+      });
+    }
+  }, [mounted, state.tasks, commitState]);
 
   const activeUser = useMemo(
     () => state.members.find((m) => m.id === activeUserId) ?? state.members[0],
@@ -86,7 +109,9 @@ export default function HomePage() {
 
   function handleSignOut() {
     matchedSessionKeyRef.current = null;
+    autoResetSignatureRef.current = null;
     setEditingTaskId(null);
+    setResetNotice(null);
     pin.lockParentMode();
     setActiveUserId("mia");
     void auth.handleSignOut();
@@ -217,6 +242,19 @@ export default function HomePage() {
     setEditingTaskId(null);
   }
 
+  function runManualReset() {
+    if (!isParent) return;
+    void commitState((prev) => {
+      const { tasks: nextTasks, resetCount } = applyDueChoreResets(prev.tasks);
+      setResetNotice(
+        resetCount > 0
+          ? `${resetCount} wiederkehrende Aufgabe(n) zurückgesetzt.`
+          : "Keine fälligen Resets vorhanden."
+      );
+      return resetCount > 0 ? { ...prev, tasks: nextTasks } : prev;
+    });
+  }
+
   function requestScreenTime(minutes: number) {
     if (!childMember || childMember.screenTimeBalanceMin < minutes) return;
     void commitState((prev) => ({
@@ -295,6 +333,19 @@ export default function HomePage() {
         onSignOut={handleSignOut}
       />
 
+      {resetNotice && (
+        <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
+          <span>{resetNotice}</span>
+          <button
+            type="button"
+            onClick={() => setResetNotice(null)}
+            className="text-emerald-300 underline hover:text-emerald-100"
+          >
+            Ausblenden
+          </button>
+        </div>
+      )}
+
       <MemberCards members={state.members} />
 
       {childMember && (
@@ -329,7 +380,14 @@ export default function HomePage() {
       {isParent && <CreateTaskForm onCreate={createTask} />}
 
       {isParent && (
-        <footer className="flex justify-end pt-2">
+        <footer className="flex flex-wrap items-center justify-end gap-4 pt-2">
+          <button
+            type="button"
+            onClick={runManualReset}
+            className="text-xs text-slate-400 underline hover:text-slate-200"
+          >
+            Fällige Resets prüfen
+          </button>
           <button
             type="button"
             onClick={resetDemo}
