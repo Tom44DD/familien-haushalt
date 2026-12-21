@@ -2,9 +2,20 @@ import { NextResponse } from "next/server";
 import { sendNotification, setVapidDetails } from "web-push";
 import { createClient } from "@supabase/supabase-js";
 
+function normalizeVapidSubject(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "mailto:admin@example.com";
+  if (trimmed.startsWith("mailto:") || trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+  return `mailto:${trimmed}`;
+}
+
 const VAPID_PUBLIC = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
 const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT ?? "mailto:admin@example.com";
+const VAPID_SUBJECT = normalizeVapidSubject(
+  process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
+);
 const CRON_SECRET = process.env.CRON_SECRET ?? "";
 
 if (VAPID_PUBLIC && VAPID_PRIVATE) {
