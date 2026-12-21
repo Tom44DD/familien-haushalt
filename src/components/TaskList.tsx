@@ -1,6 +1,5 @@
 "use client";
 
-import { cadenceLabel, formatReward } from "@/lib/householdFormat";
 import { Cadence, ChoreTask, HouseholdMember } from "@/types/household";
 
 type TaskListProps = {
@@ -12,6 +11,27 @@ type TaskListProps = {
   onMarkCompleted: (taskId: string) => void;
   onApprove: (taskId: string) => void;
   onReopen: (taskId: string) => void;
+  onEditTask: (task: ChoreTask) => void;
+};
+
+const CADENCE_LABELS: Record<Cadence | "all", string> = {
+  all: "Alle",
+  once: "Einmalig",
+  daily: "Täglich",
+  weekly: "Wöchentlich",
+  monthly: "Monatlich",
+};
+
+const STATUS_BADGE: Record<ChoreTask["status"], { label: string; className: string }> = {
+  open: { label: "Offen", className: "bg-slate-800 text-slate-200" },
+  pending_approval: {
+    label: "Wartet auf Freigabe",
+    className: "bg-amber-500/20 text-amber-300",
+  },
+  approved: {
+    label: "Freigegeben",
+    className: "bg-emerald-500/20 text-emerald-300",
+  },
 };
 
 export function TaskList({
@@ -23,97 +43,127 @@ export function TaskList({
   onMarkCompleted,
   onApprove,
   onReopen,
+  onEditTask,
 }: TaskListProps) {
+  function memberName(id?: string) {
+    if (!id) return "—";
+    if (id === "any") return "Alle";
+    return members.find((m) => m.id === id)?.name ?? id;
+  }
+
   return (
-    <section className="space-y-3">
+    <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold">Aufgabenplan</h2>
+        <h2 className="text-sm font-semibold text-slate-100">Aufgaben</h2>
         <div className="flex flex-wrap gap-1.5">
-          {(["all", "daily", "weekly", "monthly", "once"] as const).map((tab) => (
+          {(["all", "once", "daily", "weekly", "monthly"] as const).map((cadence) => (
             <button
-              key={tab}
+              key={cadence}
               type="button"
-              onClick={() => onFilterChange(tab)}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                filterCadence === tab
-                  ? "bg-slate-100 text-slate-950"
-                  : "bg-slate-900 text-slate-400 hover:text-slate-200"
+              onClick={() => onFilterChange(cadence)}
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                filterCadence === cadence
+                  ? "bg-emerald-500 text-slate-950"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
               }`}
             >
-              {tab === "all" ? "Alle" : cadenceLabel(tab)}
+              {CADENCE_LABELS[cadence]}
             </button>
           ))}
         </div>
       </div>
 
-      <div className="space-y-2.5">
-        {tasks.map((task) => {
-          const assigneeName =
-            task.assigneeId === "any"
-              ? "Jeder (schnell zuerst)"
-              : members.find((m) => m.id === task.assigneeId)?.name ?? task.assigneeId;
+      {tasks.length === 0 ? (
+        <p className="py-4 text-center text-xs text-slate-400">
+          Keine Aufgaben für diesen Filter vorhanden.
+        </p>
+      ) : (
+        <ul className="space-y-2.5">
+          {tasks.map((task) => {
+            const badge = STATUS_BADGE[task.status];
+            const rewardText: string[] = [];
+            if (task.rewardType === "screen_time_min" || task.rewardType === "both") {
+              rewardText.push(`${task.screenTimeMin} Min.`);
+            }
+            if (task.rewardType === "money_eur" || task.rewardType === "both") {
+              rewardText.push(`${task.moneyEur.toFixed(2).replace(".", ",")} €`);
+            }
 
-          return (
-            <div
-              key={task.id}
-              className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4 sm:flex-row sm:items-center"
-            >
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold">{task.title}</span>
-                  <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
-                    {cadenceLabel(task.cadence)}
-                  </span>
-                  <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-emerald-300">
-                    {formatReward(task)}
-                  </span>
+            return (
+              <li
+                key={task.id}
+                className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 sm:flex-row sm:items-center"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-slate-100">{task.title}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.className}`}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+                  {task.description && (
+                    <p className="text-xs text-slate-400">{task.description}</p>
+                  )}
+                  <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
+                    <span>{CADENCE_LABELS[task.cadence]}</span>
+                    <span>Zuweisung: {memberName(task.assigneeId)}</span>
+                    {rewardText.length > 0 && (
+                      <span className="text-emerald-400">Belohnung: {rewardText.join(" + ")}</span>
+                    )}
+                    {task.completedById && (
+                      <span>Erledigt von: {memberName(task.completedById)}</span>
+                    )}
+                  </div>
                 </div>
-                {task.description && (
-                  <p className="text-sm text-slate-400">{task.description}</p>
-                )}
-                <p className="text-xs text-slate-500">
-                  Zuständig: {assigneeName} · Status:{" "}
-                  {task.status === "open"
-                    ? "Offen"
-                    : task.status === "pending_approval"
-                    ? "Wartet auf Eltern-Freigabe"
-                    : "Freigegeben & gutgeschrieben"}
-                </p>
-              </div>
 
-              <div className="flex shrink-0 flex-wrap gap-2">
-                {task.status === "open" && (
-                  <button
-                    type="button"
-                    onClick={() => onMarkCompleted(task.id)}
-                    className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
-                  >
-                    Erledigt melden
-                  </button>
-                )}
-                {task.status === "pending_approval" && isParent && (
-                  <button
-                    type="button"
-                    onClick={() => onApprove(task.id)}
-                    className="rounded-lg bg-amber-400 px-3 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-300"
-                  >
-                    Freigeben &amp; gutschreiben
-                  </button>
-                )}
-                {task.status !== "open" && isParent && (
-                  <button
-                    type="button"
-                    onClick={() => onReopen(task.id)}
-                    className="rounded-lg bg-slate-800 px-3 py-2 text-sm text-slate-300 hover:bg-slate-700"
-                  >
-                    Neu öffnen
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {task.status === "open" && (
+                    <button
+                      type="button"
+                      onClick={() => onMarkCompleted(task.id)}
+                      className="rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      Erledigt melden
+                    </button>
+                  )}
+
+                  {isParent && task.status === "pending_approval" && (
+                    <button
+                      type="button"
+                      onClick={() => onApprove(task.id)}
+                      className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                    >
+                      Freigeben
+                    </button>
+                  )}
+
+                  {isParent && task.status !== "open" && (
+                    <button
+                      type="button"
+                      onClick={() => onReopen(task.id)}
+                      className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                    >
+                      Neu öffnen
+                    </button>
+                  )}
+
+                  {isParent && (
+                    <button
+                      type="button"
+                      onClick={() => onEditTask(task)}
+                      className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                    >
+                      Bearbeiten
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }

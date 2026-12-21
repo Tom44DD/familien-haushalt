@@ -2,13 +2,16 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
+import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
 import { CreateTaskForm } from "@/components/CreateTaskForm";
+import { EditTaskModal } from "@/components/EditTaskModal";
 import { HouseholdHeader } from "@/components/HouseholdHeader";
 import { MemberCards } from "@/components/MemberCards";
 import { ParentPinModal } from "@/components/ParentPinModal";
 import { RedemptionList } from "@/components/RedemptionList";
 import { ScreenTimeBar } from "@/components/ScreenTimeBar";
 import { TaskList } from "@/components/TaskList";
+import { ChoreTemplate } from "@/data/choreTemplates";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { useHouseholdAuth } from "@/hooks/useHouseholdAuth";
 import { useHouseholdSync } from "@/hooks/useHouseholdSync";
@@ -24,6 +27,7 @@ export default function HomePage() {
 
   const [activeUserId, setActiveUserId] = useState<string>("mia");
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const matchedSessionKeyRef = useRef<string | null>(null);
 
   const pin = useParentPin((memberId) => setActiveUserId(memberId));
@@ -55,6 +59,11 @@ export default function HomePage() {
   const isParent = activeUser?.role === "parent" && pin.parentUnlocked;
   const childMember = state.members.find((m) => m.role === "child");
 
+  const editingTask = useMemo(
+    () => state.tasks.find((t) => t.id === editingTaskId) ?? null,
+    [state.tasks, editingTaskId]
+  );
+
   const visibleTasks = useMemo(
     () =>
       state.tasks.filter((t) =>
@@ -77,6 +86,7 @@ export default function HomePage() {
 
   function handleSignOut() {
     matchedSessionKeyRef.current = null;
+    setEditingTaskId(null);
     pin.lockParentMode();
     setActiveUserId("mia");
     void auth.handleSignOut();
@@ -162,6 +172,49 @@ export default function HomePage() {
       updatedAt: new Date().toISOString(),
     };
     void commitState((prev) => ({ ...prev, tasks: [newTask, ...prev.tasks] }));
+  }
+
+  function applyTemplate(template: ChoreTemplate) {
+    if (!isParent) return;
+    createTask({
+      title: template.title,
+      description: template.description,
+      cadence: template.cadence,
+      assigneeId: template.assigneeId,
+      rewardType: template.rewardType,
+      screenTimeMin: template.screenTimeMin,
+      moneyEur: template.moneyEur,
+    });
+  }
+
+  function updateTask(
+    taskId: string,
+    patch: {
+      title: string;
+      description: string;
+      cadence: Cadence;
+      assigneeId: string;
+      rewardType: RewardType;
+      screenTimeMin: number;
+      moneyEur: number;
+    }
+  ) {
+    if (!isParent) return;
+    const now = new Date().toISOString();
+    void commitState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch, updatedAt: now } : t)),
+    }));
+    setEditingTaskId(null);
+  }
+
+  function deleteTask(taskId: string) {
+    if (!isParent) return;
+    void commitState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.filter((t) => t.id !== taskId),
+    }));
+    setEditingTaskId(null);
   }
 
   function requestScreenTime(minutes: number) {
@@ -257,6 +310,7 @@ export default function HomePage() {
         onMarkCompleted={markCompleted}
         onApprove={approveTask}
         onReopen={reopenTask}
+        onEditTask={(task) => setEditingTaskId(task.id)}
       />
 
       <RedemptionList
@@ -264,6 +318,13 @@ export default function HomePage() {
         isParent={isParent}
         onFulfill={fulfillRedemption}
       />
+
+      {isParent && (
+        <ChoreTemplatesBar
+          members={state.members}
+          onApplyTemplate={applyTemplate}
+        />
+      )}
 
       {isParent && <CreateTaskForm onCreate={createTask} />}
 
@@ -277,6 +338,16 @@ export default function HomePage() {
             Demo-Daten zurücksetzen
           </button>
         </footer>
+      )}
+
+      {isParent && editingTask && (
+        <EditTaskModal
+          task={editingTask}
+          members={state.members}
+          onSave={updateTask}
+          onDelete={deleteTask}
+          onClose={() => setEditingTaskId(null)}
+        />
       )}
 
       {pin.pinModalMode && (
