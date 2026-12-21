@@ -1,5 +1,7 @@
 import { HouseholdState } from "@/types/household";
 
+const DEFAULT_PSEUDO_DOMAIN = "haushalt.local";
+
 function parseEnvEmailMap(): Record<string, string> {
   const raw = process.env.NEXT_PUBLIC_HOUSEHOLD_EMAIL_MAP ?? "";
   const map: Record<string, string> = {};
@@ -14,7 +16,20 @@ function parseEnvEmailMap(): Record<string, string> {
   return map;
 }
 
-const ENV_EMAIL_MAP = parseEnvEmailMap();
+export function resolveLoginIdentifierToEmail(identifier: string): string {
+  const cleaned = identifier.trim().toLowerCase();
+  if (!cleaned) return "";
+  if (cleaned.includes("@")) return cleaned;
+
+  const envMap = parseEnvEmailMap();
+  for (const [email, memberId] of Object.entries(envMap)) {
+    if (memberId === cleaned) {
+      return email;
+    }
+  }
+
+  return `${cleaned}@${DEFAULT_PSEUDO_DOMAIN}`;
+}
 
 export function mapEmailToMemberId(
   email: string | null,
@@ -23,14 +38,22 @@ export function mapEmailToMemberId(
   if (!email) return null;
   const normalized = email.trim().toLowerCase();
 
-  const mapped = ENV_EMAIL_MAP[normalized];
+  const envMap = parseEnvEmailMap();
+  const mapped = envMap[normalized];
   if (mapped && members.some((m) => m.id === mapped)) {
     return mapped;
   }
 
   const localPart = normalized.split("@")[0] ?? "";
-  if (localPart.includes("tom") && members.some((m) => m.id === "tom")) return "tom";
-  if (localPart.includes("romina") && members.some((m) => m.id === "romina")) return "romina";
-  if (localPart.includes("mia") && members.some((m) => m.id === "mia")) return "mia";
+  if (localPart === "tom" || localPart.includes("tom")) {
+    return members.some((m) => m.id === "tom") ? "tom" : null;
+  }
+  if (localPart === "romina" || localPart.includes("romina")) {
+    return members.some((m) => m.id === "romina") ? "romina" : null;
+  }
+  if (localPart === "mia" || localPart.includes("mia")) {
+    return members.some((m) => m.id === "mia") ? "mia" : null;
+  }
+
   return null;
 }

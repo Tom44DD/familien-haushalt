@@ -17,6 +17,7 @@ import { mapEmailToMemberId } from "@/lib/householdAuthMap";
 import { Cadence, ChoreTask, RewardType } from "@/types/household";
 
 export default function HomePage() {
+  const [mounted, setMounted] = useState(false);
   const auth = useHouseholdAuth();
   const cloudEnabled = auth.supabaseConfigured && Boolean(auth.session);
   const { state, syncStatus, syncError, commitState } = useHouseholdSync(cloudEnabled);
@@ -26,6 +27,10 @@ export default function HomePage() {
   const matchedSessionKeyRef = useRef<string | null>(null);
 
   const pin = useParentPin((memberId) => setActiveUserId(memberId));
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     const sessionKey = auth.session?.user?.id ?? null;
@@ -198,7 +203,7 @@ export default function HomePage() {
     void commitState(() => INITIAL_HOUSEHOLD_STATE);
   }
 
-  if (!auth.authReady) {
+  if (!mounted || !auth.authReady) {
     return (
       <main className="mx-auto flex min-h-[60vh] max-w-md items-center justify-center px-4">
         <p className="text-sm text-slate-400">Anmeldung wird geprüft...</p>
@@ -209,11 +214,11 @@ export default function HomePage() {
   if (auth.supabaseConfigured && !auth.session) {
     return (
       <AuthGate
-        email={auth.loginEmail}
+        username={auth.loginUsername}
         password={auth.loginPassword}
         error={auth.loginError}
         loading={auth.loginLoading}
-        onEmailChange={auth.setLoginEmail}
+        onUsernameChange={auth.setLoginUsername}
         onPasswordChange={auth.setLoginPassword}
         onSubmit={auth.handleLogin}
       />

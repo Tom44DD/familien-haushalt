@@ -2,15 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
+import { resolveLoginIdentifierToEmail } from "@/lib/householdAuthMap";
 import { getSupabaseClient } from "@/lib/supabase";
 
 const PARENT_UNLOCK_KEY = "familien_haushalt_parent_unlocked_v1";
 
 export function useHouseholdAuth() {
   const supabase = useMemo(() => getSupabaseClient(), []);
-  const [authReady, setAuthReady] = useState(!supabase);
+  const [authReady, setAuthReady] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
-  const [loginEmail, setLoginEmail] = useState("");
+  const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
@@ -50,16 +51,22 @@ export function useHouseholdAuth() {
         return;
       }
 
+      const resolvedEmail = resolveLoginIdentifierToEmail(loginUsername);
+      if (!resolvedEmail) {
+        setLoginError("Bitte einen Benutzernamen eingeben.");
+        return;
+      }
+
       setLoginLoading(true);
       setLoginError("");
 
       try {
         const { error } = await supabase.auth.signInWithPassword({
-          email: loginEmail.trim(),
+          email: resolvedEmail,
           password: loginPassword,
         });
         if (error) {
-          setLoginError(error.message || "Anmeldung fehlgeschlagen.");
+          setLoginError("Benutzername oder Kennwort ist falsch.");
         } else {
           setLoginPassword("");
         }
@@ -69,7 +76,7 @@ export function useHouseholdAuth() {
         setLoginLoading(false);
       }
     },
-    [supabase, loginEmail, loginPassword]
+    [supabase, loginUsername, loginPassword]
   );
 
   const handleSignOut = useCallback(async () => {
@@ -84,8 +91,8 @@ export function useHouseholdAuth() {
     authReady,
     session,
     userEmail: session?.user?.email ?? null,
-    loginEmail,
-    setLoginEmail,
+    loginUsername,
+    setLoginUsername,
     loginPassword,
     setLoginPassword,
     loginError,
