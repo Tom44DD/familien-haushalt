@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
 import { CreateTaskForm } from "@/components/CreateTaskForm";
@@ -9,16 +10,19 @@ import { HouseholdHeader } from "@/components/HouseholdHeader";
 import { MemberCards } from "@/components/MemberCards";
 import { ParentPinModal } from "@/components/ParentPinModal";
 import { RedemptionList } from "@/components/RedemptionList";
+import { RewardCatalogBar } from "@/components/RewardCatalogBar";
 import { ScreenTimeBar } from "@/components/ScreenTimeBar";
 import { TaskList } from "@/components/TaskList";
 import { ChoreTemplate } from "@/data/choreTemplates";
+import { RewardCatalogItem } from "@/data/rewardCatalog";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { useHouseholdAuth } from "@/hooks/useHouseholdAuth";
 import { useHouseholdSync } from "@/hooks/useHouseholdSync";
 import { useParentPin } from "@/hooks/useParentPin";
+import { appendActivityLog } from "@/lib/activityLog";
 import { applyDueChoreResets } from "@/lib/choreReset";
 import { mapEmailToMemberId } from "@/lib/householdAuthMap";
-import { Cadence, ChoreTask, RewardType } from "@/types/household";
+import { Cadence, ChoreTask, FamilyMember, RewardType } from "@/types/household";
 
 export default function HomePage() {
   const [mounted, setMounted] = useState(false);
@@ -39,6 +43,9 @@ export default function HomePage() {
     setMounted(true);
   }, []);
 
+  const members: FamilyMember[] =
+    state.members.length > 0 ? state.members : INITIAL_HOUSEHOLD_STATE.members;
+
   useEffect(() => {
     const sessionKey = auth.session?.user?.id ?? null;
     if (!sessionKey) {
@@ -47,12 +54,12 @@ export default function HomePage() {
     }
     if (matchedSessionKeyRef.current === sessionKey) return;
 
-    const mappedId = mapEmailToMemberId(auth.userEmail, state.members);
+    const mappedId = mapEmailToMemberId(auth.userEmail, members);
     if (mappedId) {
       matchedSessionKeyRef.current = sessionKey;
       setActiveUserId(mappedId);
     }
-  }, [auth.session?.user?.id, auth.userEmail, state.members]);
+  }, [auth.session?.user?.id, auth.userEmail, members]);
 
   useEffect(() => {
     if (!mounted) return;
@@ -69,18 +76,31 @@ export default function HomePage() {
       setResetNotice(`${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`);
       void commitState((prev) => {
         const result = applyDueChoreResets(prev.tasks);
-        return result.resetCount > 0 ? { ...prev, tasks: result.tasks } : prev;
+        if (result.resetCount === 0) return prev;
+        return {
+          ...prev,
+          tasks: result.tasks,
+          activityLog: appendActivityLog(prev.activityLog, {
+            actorId: "system",
+            actorName: "System",
+            category: "system",
+            message: `${result.resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`,
+          }),
+        };
       });
     }
   }, [mounted, state.tasks, commitState]);
 
-  const activeUser = useMemo(
-    () => state.members.find((m) => m.id === activeUserId) ?? state.members[0],
-    [state.members, activeUserId]
+  const activeUser: FamilyMember = useMemo(
+    () =>
+      members.find((m) => m.id === activeUserId) ??
+      members[0] ??
+      INITIAL_HOUSEHOLD_STATE.members[0],
+    [members, activeUserId]
   );
 
-  const isParent = activeUser?.role === "parent" && pin.parentUnlocked;
-  const childMember = state.members.find((m) => m.role === "child");
+  const isParent = activeUser.role === "parent" && pin.parentUnlocked;
+  const childMember = members.find((m) => m.role === "child");
 
   const editingTask = useMemo(
     () => state.tasks.find((t) => t.id === editingTaskId) ?? null,
@@ -96,7 +116,7 @@ export default function HomePage() {
   );
 
   function selectMember(memberId: string) {
-    const target = state.members.find((m) => m.id === memberId);
+    const target = members.find((m) => m.id === memberId);
     if (!target) return;
 
     if (target.role === "child" || pin.parentUnlocked) {
@@ -119,14 +139,25 @@ export default function HomePage() {
 
   function markCompleted(taskId: string) {
     const now = new Date().toISOString();
-    void commitState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) =>
-        t.id === taskId
-          ? { ...t, status: "pending_approval", completedById: activeUser.id, updatedAt: now }
-          : t
-      ),
-    }));
+    void commitState((prev) => {
+      const task = prev.tasks.find((t) => t.id === taskId);
+      if (!task) return prev;
+      return {
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === taskId
+            ? { ...t, status: "pending_approval", completedById: activeUser.id, updatedAt: now }
+            : t
+        ),
+        activityLog: appendActivityLog(prev.activityLog, {
+          actorId: activeUser.id,
+          actorName: activeUser.name,
+          category: "task",
+          message: `Aufgabe „${task.title}“ als erledigt gemeldet.`,
+          timestamp: now,
+        }),
+      };
+    });
   }
 
   function approveTask(taskId: string) {
@@ -163,6 +194,13 @@ export default function HomePage() {
             ? { ...t, status: "approved" as const, approvedById: activeUser.id, updatedAt: now }
             : t
         ),
+        activityLog: appendActivityLog(prev.activityLog, {
+          actorId: activeUser.id,
+          actorName: activeUser.name,
+          category: "task",
+          message: `Aufgabe „${task.title}“ freigegeben.`,
+          timestamp: now,
+        }),
       };
     });
   }
@@ -170,14 +208,25 @@ export default function HomePage() {
   function reopenTask(taskId: string) {
     if (!isParent) return;
     const now = new Date().toISOString();
-    void commitState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) =>
-        t.id === taskId
-          ? { ...t, status: "open", completedById: undefined, approvedById: undefined, updatedAt: now }
-          : t
-      ),
-    }));
+    void commitState((prev) => {
+      const task = prev.tasks.find((t) => t.id === taskId);
+      if (!task) return prev;
+      return {
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === taskId
+            ? { ...t, status: "open", completedById: undefined, approvedById: undefined, updatedAt: now }
+            : t
+        ),
+        activityLog: appendActivityLog(prev.activityLog, {
+          actorId: activeUser.id,
+          actorName: activeUser.name,
+          category: "task",
+          message: `Aufgabe „${task.title}“ neu geöffnet.`,
+          timestamp: now,
+        }),
+      };
+    });
   }
 
   function createTask(input: {
@@ -190,13 +239,24 @@ export default function HomePage() {
     moneyEur: number;
   }) {
     if (!isParent) return;
+    const now = new Date().toISOString();
     const newTask: ChoreTask = {
       id: `t-${Date.now()}`,
       ...input,
       status: "open",
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
-    void commitState((prev) => ({ ...prev, tasks: [newTask, ...prev.tasks] }));
+    void commitState((prev) => ({
+      ...prev,
+      tasks: [newTask, ...prev.tasks],
+      activityLog: appendActivityLog(prev.activityLog, {
+        actorId: activeUser.id,
+        actorName: activeUser.name,
+        category: "task",
+        message: `Aufgabe „${input.title}“ angelegt.`,
+        timestamp: now,
+      }),
+    }));
   }
 
   function applyTemplate(template: ChoreTemplate) {
@@ -229,16 +289,34 @@ export default function HomePage() {
     void commitState((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch, updatedAt: now } : t)),
+      activityLog: appendActivityLog(prev.activityLog, {
+        actorId: activeUser.id,
+        actorName: activeUser.name,
+        category: "task",
+        message: `Aufgabe „${patch.title}“ bearbeitet.`,
+        timestamp: now,
+      }),
     }));
     setEditingTaskId(null);
   }
 
   function deleteTask(taskId: string) {
     if (!isParent) return;
-    void commitState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.filter((t) => t.id !== taskId),
-    }));
+    const now = new Date().toISOString();
+    void commitState((prev) => {
+      const task = prev.tasks.find((t) => t.id === taskId);
+      return {
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== taskId),
+        activityLog: appendActivityLog(prev.activityLog, {
+          actorId: activeUser.id,
+          actorName: activeUser.name,
+          category: "task",
+          message: `Aufgabe „${task?.title ?? taskId}“ gelöscht.`,
+          timestamp: now,
+        }),
+      };
+    });
     setEditingTaskId(null);
   }
 
@@ -251,12 +329,23 @@ export default function HomePage() {
           ? `${resetCount} wiederkehrende Aufgabe(n) zurückgesetzt.`
           : "Keine fälligen Resets vorhanden."
       );
-      return resetCount > 0 ? { ...prev, tasks: nextTasks } : prev;
+      if (resetCount === 0) return prev;
+      return {
+        ...prev,
+        tasks: nextTasks,
+        activityLog: appendActivityLog(prev.activityLog, {
+          actorId: activeUser.id,
+          actorName: activeUser.name,
+          category: "system",
+          message: `Manueller Reset: ${resetCount} Aufgabe(n) zurückgesetzt.`,
+        }),
+      };
     });
   }
 
   function requestScreenTime(minutes: number) {
     if (!childMember || childMember.screenTimeBalanceMin < minutes) return;
+    const now = new Date().toISOString();
     void commitState((prev) => ({
       ...prev,
       members: prev.members.map((m) =>
@@ -272,26 +361,129 @@ export default function HomePage() {
           type: "screen_time_min",
           amount: minutes,
           status: "requested",
-          createdAt: new Date().toISOString(),
+          createdAt: now,
         },
         ...prev.redemptions,
       ],
+      activityLog: appendActivityLog(prev.activityLog, {
+        actorId: childMember.id,
+        actorName: childMember.name,
+        category: "reward",
+        message: `${minutes} Min. Handy-Spielzeit angefragt.`,
+        timestamp: now,
+      }),
+    }));
+  }
+
+  function requestReward(item: RewardCatalogItem) {
+    if (!childMember) return;
+    const canAfford =
+      item.type === "screen_time_min"
+        ? childMember.screenTimeBalanceMin >= item.amount
+        : childMember.moneyBalanceEur >= item.amount;
+    if (!canAfford) return;
+
+    const now = new Date().toISOString();
+    void commitState((prev) => ({
+      ...prev,
+      members: prev.members.map((m) => {
+        if (m.id !== childMember.id) return m;
+        return item.type === "screen_time_min"
+          ? { ...m, screenTimeBalanceMin: m.screenTimeBalanceMin - item.amount }
+          : {
+              ...m,
+              moneyBalanceEur: Number((m.moneyBalanceEur - item.amount).toFixed(2)),
+            };
+      }),
+      redemptions: [
+        {
+          id: `r-${Date.now()}`,
+          memberId: childMember.id,
+          label: item.label,
+          type: item.type,
+          amount: item.amount,
+          status: "requested",
+          createdAt: now,
+        },
+        ...prev.redemptions,
+      ],
+      activityLog: appendActivityLog(prev.activityLog, {
+        actorId: childMember.id,
+        actorName: childMember.name,
+        category: "reward",
+        message: `Wunsch „${item.label}“ angefragt.`,
+        timestamp: now,
+      }),
     }));
   }
 
   function fulfillRedemption(id: string) {
     if (!isParent) return;
-    void commitState((prev) => ({
-      ...prev,
-      redemptions: prev.redemptions.map((r) =>
-        r.id === id ? { ...r, status: "fulfilled" } : r
-      ),
-    }));
+    const now = new Date().toISOString();
+    void commitState((prev) => {
+      const target = prev.redemptions.find((r) => r.id === id);
+      if (!target) return prev;
+      return {
+        ...prev,
+        redemptions: prev.redemptions.map((r) =>
+          r.id === id ? { ...r, status: "fulfilled" } : r
+        ),
+        activityLog: appendActivityLog(prev.activityLog, {
+          actorId: activeUser.id,
+          actorName: activeUser.name,
+          category: "reward",
+          message: `Einlösung „${target.label}“ ausgezahlt.`,
+          timestamp: now,
+        }),
+      };
+    });
+  }
+
+  function rejectRedemption(id: string, reason: string) {
+    if (!isParent) return;
+    const now = new Date().toISOString();
+    void commitState((prev) => {
+      const target = prev.redemptions.find((r) => r.id === id);
+      if (!target || target.status !== "requested") return prev;
+
+      return {
+        ...prev,
+        members: prev.members.map((m) => {
+          if (m.id !== target.memberId) return m;
+          return target.type === "screen_time_min"
+            ? { ...m, screenTimeBalanceMin: m.screenTimeBalanceMin + target.amount }
+            : {
+                ...m,
+                moneyBalanceEur: Number((m.moneyBalanceEur + target.amount).toFixed(2)),
+              };
+        }),
+        redemptions: prev.redemptions.map((r) =>
+          r.id === id
+            ? { ...r, status: "rejected", rejectionReason: reason }
+            : r
+        ),
+        activityLog: appendActivityLog(prev.activityLog, {
+          actorId: activeUser.id,
+          actorName: activeUser.name,
+          category: "reward",
+          message: `Einlösung „${target.label}“ abgelehnt (${reason}).`,
+          timestamp: now,
+        }),
+      };
+    });
   }
 
   function resetDemo() {
     if (!isParent) return;
-    void commitState(() => INITIAL_HOUSEHOLD_STATE);
+    void commitState(() => ({
+      ...INITIAL_HOUSEHOLD_STATE,
+      activityLog: appendActivityLog([], {
+        actorId: activeUser.id,
+        actorName: activeUser.name,
+        category: "system",
+        message: "Demo-Daten wurden zurückgesetzt.",
+      }),
+    }));
   }
 
   if (!mounted || !auth.authReady) {
@@ -319,7 +511,7 @@ export default function HomePage() {
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-4 py-6">
       <HouseholdHeader
-        members={state.members}
+        members={members}
         activeUserId={activeUser.id}
         parentUnlocked={pin.parentUnlocked}
         showSignOut={Boolean(auth.session)}
@@ -346,15 +538,19 @@ export default function HomePage() {
         </div>
       )}
 
-      <MemberCards members={state.members} />
+      <MemberCards members={members} />
 
       {childMember && (
         <ScreenTimeBar child={childMember} onRequest={requestScreenTime} />
       )}
 
+      {childMember && (
+        <RewardCatalogBar child={childMember} onRequestReward={requestReward} />
+      )}
+
       <TaskList
         tasks={visibleTasks}
-        members={state.members}
+        members={members}
         filterCadence={filterCadence}
         isParent={isParent}
         onFilterChange={setFilterCadence}
@@ -368,11 +564,14 @@ export default function HomePage() {
         redemptions={state.redemptions}
         isParent={isParent}
         onFulfill={fulfillRedemption}
+        onReject={rejectRedemption}
       />
+
+      <ActivityLogList entries={state.activityLog ?? []} />
 
       {isParent && (
         <ChoreTemplatesBar
-          members={state.members}
+          members={members}
           onApplyTemplate={applyTemplate}
         />
       )}
@@ -401,7 +600,7 @@ export default function HomePage() {
       {isParent && editingTask && (
         <EditTaskModal
           task={editingTask}
-          members={state.members}
+          members={members}
           onSave={updateTask}
           onDelete={deleteTask}
           onClose={() => setEditingTaskId(null)}

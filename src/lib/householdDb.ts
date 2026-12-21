@@ -1,27 +1,31 @@
+import { SupabaseClient } from "@supabase/supabase-js";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
-import { getSupabaseClient } from "@/lib/supabase";
 import {
+  ActivityLogEntry,
   Cadence,
-  ChoreTask,
   FamilyMember,
   HouseholdState,
+  RedemptionStatus,
   RewardRedemption,
   RewardType,
-  Role,
   TaskStatus,
 } from "@/types/household";
 
-interface MemberRow {
+export const HOUSEHOLD_STORAGE_KEY = "familien-haushalt-state-v1";
+export const HOUSEHOLD_STATE_ID = "default";
+
+type MemberRow = {
   id: string;
   name: string;
-  role: Role;
+  role: "parent" | "child";
   avatar: string;
   screen_time_balance_min: number;
   money_balance_eur: number | string;
   streak_days: number;
-}
+  sort_order: number;
+};
 
-interface TaskRow {
+type TaskRow = {
   id: string;
   title: string;
   description: string;
@@ -34,20 +38,204 @@ interface TaskRow {
   completed_by_id: string | null;
   approved_by_id: string | null;
   updated_at: string;
-}
+  sort_order: number;
+};
 
-interface RedemptionRow {
+type RedemptionRow = {
   id: string;
   member_id: string;
   label: string;
   type: "screen_time_min" | "money_eur";
-  amount: number;
-  status: "requested" | "fulfilled";
+  amount: number | string;
+  status: RedemptionStatus;
+  rejection_reason?: string | null;
   created_at: string;
+};
+
+type HouseholdMetaRow = {
+  id: string;
+  activity_log?: ActivityLogEntry[] | null;
+};
+
+function normalizeRedemptionStatus(value: unknown): RedemptionStatus {
+  if (value === "fulfilled" || value === "rejected") return value;
+  return "requested";
 }
 
-function toMemberRow(m: FamilyMember): MemberRow {
+function normalizeActivityLog(value: unknown): ActivityLogEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (entry): entry is Record<string, unknown> =>
+        Boolean(entry && typeof entry === "object")
+    )
+    .map((entry, idx): ActivityLogEntry => ({
+      id: typeof entry.id === "string" ? entry.id : `log-${idx}`,
+      timestamp:
+        typeof entry.timestamp === "string"
+          ? entry.timestamp
+          : new Date().toISOString(),
+      actorId: typeof entry.actorId === "string" ? entry.actorId : "system",
+      actorName:
+        typeof entry.actorName === "string" ? entry.actorName : "System",
+      category:
+        entry.category === "task" ||
+        entry.category === "reward" ||
+        entry.category === "system"
+          ? entry.category
+          : "system",
+      message: typeof entry.message === "string" ? entry.message : "",
+    }))
+    .slice(0, 50);
+}
+
+export function loadLocalHouseholdState(): HouseholdState {
+  if (typeof window === "undefined") return INITIAL_HOUSEHOLD_STATE;
+  try {
+    const raw = window.localStorage.getItem(HOUSEHOLD_STORAGE_KEY);
+    if (!raw) return INITIAL_HOUSEHOLD_STATE;
+    const parsed = JSON.parse(raw) as Partial<HouseholdState>;
+    if (!Array.isArray(parsed.members) || !Array.isArray(parsed.tasks)) {
+      return INITIAL_HOUSEHOLD_STATE;
+    }
+    return {
+      members: parsed.members,
+      tasks: parsed.tasks,
+      redemptions: Array.isArray(parsed.redemptions)
+        ? parsed.redemptions.map((r) => ({
+            ...r,
+            status: normalizeRedemptionStatus(r.status),
+            rejectionReason: r.rejectionReason ?? undefined,
+          }))
+        : [],
+      activityLog: normalizeActivityLog(parsed.activityLog),
+    };
+  } catch {
+    return INITIAL_HOUSEHOLD_STATE;
+  }
+}
+
+export function saveLocalHouseholdState(state: HouseholdState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      HOUSEHOLD_STORAGE_KEY,
+      JSON.stringify({
+        ...state,
+        activityLog: normalizeActivityLog(state.activityLog),
+      })
+    );
+  } catch {
+    // Ignorieren, z. B. bei Quota- oder Privacy-Mode-Einschränkungen
+  }
+}
+
+function mapRowsToState(
+  memberRows: MemberRow[],
+  taskRows: TaskRow[],
+  redemptionRows: RedemptionRow[],
+  activityLog: ActivityLogEntry[]
+): HouseholdState {
+  const members: FamilyMember[] = memberRows.map((m) => ({
+    id: m.id,
+    name: m.name,
+    role: m.role,
+    avatar: m.avatar,
+    screenTimeBalanceMin: Number(m.screen_time_balance_min) || 0,
+    moneyBalanceEur: Number(m.money_balance_eur) || 0,
+    streakDays: Number(m.streak_days) || 0,
+  }));
+
+  const tasks = taskRows.map((t) => ({
+    id: t.id,
+    title: t.title,
+    description: t.description ?? "",
+    cadence: t.cadence,
+    assigneeId: t.assignee_id,
+    rewardType: t.reward_type,
+    screenTimeMin: Number(t.screen_time_min) || 0,
+    moneyEur: Number(t.money_eur) || 0,
+    status: t.status,
+    completedById: t.completed_by_id ?? undefined,
+    approvedById: t.approved_by_id ?? undefined,
+    updatedAt: t.updated_at,
+  }));
+
+  const redemptions: RewardRedemption[] = redemptionRows.map((r) => ({
+    id: r.id,
+    memberId: r.member_id,
+    label: r.label,
+    type: r.type,
+    amount: Number(r.amount) || 0,
+    status: normalizeRedemptionStatus(r.status),
+    rejectionReason: r.rejection_reason ?? undefined,
+    createdAt: r.created_at,
+  }));
+
   return {
+    members,
+    tasks,
+    redemptions,
+    activityLog,
+  };
+}
+
+export async function fetchHouseholdStateFromSupabase(
+  supabase: SupabaseClient
+): Promise<HouseholdState | null> {
+  const [membersRes, tasksRes, redemptionsRes, metaRes] = await Promise.all([
+    supabase
+      .from("household_members")
+      .select(
+        "id, name, role, avatar, screen_time_balance_min, money_balance_eur, streak_days, sort_order"
+      )
+      .order("sort_order", { ascending: true }),
+    supabase
+      .from("chore_tasks")
+      .select(
+        "id, title, description, cadence, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order"
+      )
+      .order("sort_order", { ascending: true }),
+    supabase
+      .from("redemptions")
+      .select(
+        "id, member_id, label, type, amount, status, rejection_reason, created_at"
+      )
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("household_state")
+      .select("id, activity_log")
+      .eq("id", HOUSEHOLD_STATE_ID)
+      .maybeSingle(),
+  ]);
+
+  if (membersRes.error) throw membersRes.error;
+  if (tasksRes.error) throw tasksRes.error;
+  if (redemptionsRes.error) throw redemptionsRes.error;
+
+  const memberRows = (membersRes.data ?? []) as MemberRow[];
+  const taskRows = (tasksRes.data ?? []) as TaskRow[];
+  const redemptionRows = (redemptionsRes.data ?? []) as RedemptionRow[];
+
+  if (
+    memberRows.length === 0 &&
+    taskRows.length === 0 &&
+    redemptionRows.length === 0
+  ) {
+    return null;
+  }
+
+  const metaRow = (metaRes.error ? null : metaRes.data) as HouseholdMetaRow | null;
+  const activityLog = normalizeActivityLog(metaRow?.activity_log);
+
+  return mapRowsToState(memberRows, taskRows, redemptionRows, activityLog);
+}
+
+export async function saveHouseholdStateToSupabase(
+  supabase: SupabaseClient,
+  state: HouseholdState
+): Promise<void> {
+  const memberRows: MemberRow[] = state.members.map((m, index) => ({
     id: m.id,
     name: m.name,
     role: m.role,
@@ -55,23 +243,10 @@ function toMemberRow(m: FamilyMember): MemberRow {
     screen_time_balance_min: m.screenTimeBalanceMin,
     money_balance_eur: m.moneyBalanceEur,
     streak_days: m.streakDays,
-  };
-}
+    sort_order: index,
+  }));
 
-function fromMemberRow(r: MemberRow): FamilyMember {
-  return {
-    id: r.id,
-    name: r.name,
-    role: r.role,
-    avatar: r.avatar,
-    screenTimeBalanceMin: Number(r.screen_time_balance_min) || 0,
-    moneyBalanceEur: Number(r.money_balance_eur) || 0,
-    streakDays: Number(r.streak_days) || 0,
-  };
-}
-
-function toTaskRow(t: ChoreTask): TaskRow {
-  return {
+  const taskRows: TaskRow[] = state.tasks.map((t, index) => ({
     id: t.id,
     title: t.title,
     description: t.description,
@@ -84,111 +259,125 @@ function toTaskRow(t: ChoreTask): TaskRow {
     completed_by_id: t.completedById ?? null,
     approved_by_id: t.approvedById ?? null,
     updated_at: t.updatedAt,
-  };
-}
+    sort_order: index,
+  }));
 
-function fromTaskRow(r: TaskRow): ChoreTask {
-  return {
-    id: r.id,
-    title: r.title,
-    description: r.description,
-    cadence: r.cadence,
-    assigneeId: r.assignee_id,
-    rewardType: r.reward_type,
-    screenTimeMin: Number(r.screen_time_min) || 0,
-    moneyEur: Number(r.money_eur) || 0,
-    status: r.status,
-    completedById: r.completed_by_id ?? undefined,
-    approvedById: r.approved_by_id ?? undefined,
-    updatedAt: r.updated_at,
-  };
-}
-
-function toRedemptionRow(r: RewardRedemption): RedemptionRow {
-  return {
+  const redemptionRows: RedemptionRow[] = state.redemptions.map((r) => ({
     id: r.id,
     member_id: r.memberId,
     label: r.label,
     type: r.type,
     amount: r.amount,
-    status: r.status,
+    status: normalizeRedemptionStatus(r.status),
+    rejection_reason: r.rejectionReason ?? null,
     created_at: r.createdAt,
-  };
-}
+  }));
 
-function fromRedemptionRow(r: RedemptionRow): RewardRedemption {
-  return {
-    id: r.id,
-    memberId: r.member_id,
-    label: r.label,
-    type: r.type,
-    amount: Number(r.amount) || 0,
-    status: r.status,
-    createdAt: r.created_at,
-  };
-}
+  const { error: membersError } = await supabase
+    .from("household_members")
+    .upsert(memberRows, { onConflict: "id" });
+  if (membersError) throw membersError;
 
-export async function fetchHouseholdFromSupabase(): Promise<HouseholdState | null> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return null;
+  const { data: existingTasks, error: existingTasksError } = await supabase
+    .from("chore_tasks")
+    .select("id");
+  if (existingTasksError) throw existingTasksError;
 
-  const [membersRes, tasksRes, redemptionsRes] = await Promise.all([
-    supabase.from("family_members").select("*").order("role", { ascending: false }),
-    supabase.from("chore_tasks").select("*").order("updated_at", { ascending: false }),
-    supabase.from("reward_redemptions").select("*").order("created_at", { ascending: false }),
-  ]);
+  const nextTaskIds = new Set(taskRows.map((t) => t.id));
+  const staleTaskIds = (existingTasks ?? [])
+    .map((row) => row.id as string)
+    .filter((id) => !nextTaskIds.has(id));
 
-  if (membersRes.error || tasksRes.error || redemptionsRes.error) {
-    throw new Error(
-      membersRes.error?.message ||
-        tasksRes.error?.message ||
-        redemptionsRes.error?.message ||
-        "Supabase-Ladefehler"
+  if (staleTaskIds.length > 0) {
+    const { error: deleteTasksError } = await supabase
+      .from("chore_tasks")
+      .delete()
+      .in("id", staleTaskIds);
+    if (deleteTasksError) throw deleteTasksError;
+  }
+
+  if (taskRows.length > 0) {
+    const { error: tasksError } = await supabase
+      .from("chore_tasks")
+      .upsert(taskRows, { onConflict: "id" });
+    if (tasksError) throw tasksError;
+  }
+
+  const { data: existingRedemptions, error: existingRedemptionsError } =
+    await supabase.from("redemptions").select("id");
+  if (existingRedemptionsError) throw existingRedemptionsError;
+
+  const nextRedemptionIds = new Set(redemptionRows.map((r) => r.id));
+  const staleRedemptionIds = (existingRedemptions ?? [])
+    .map((row) => row.id as string)
+    .filter((id) => !nextRedemptionIds.has(id));
+
+  if (staleRedemptionIds.length > 0) {
+    const { error: deleteRedemptionsError } = await supabase
+      .from("redemptions")
+      .delete()
+      .in("id", staleRedemptionIds);
+    if (deleteRedemptionsError) throw deleteRedemptionsError;
+  }
+
+  if (redemptionRows.length > 0) {
+    const { error: redemptionsError } = await supabase
+      .from("redemptions")
+      .upsert(redemptionRows, { onConflict: "id" });
+    if (redemptionsError) throw redemptionsError;
+  }
+
+  const activityLog = normalizeActivityLog(state.activityLog);
+  const { error: metaError } = await supabase
+    .from("household_state")
+    .upsert(
+      { id: HOUSEHOLD_STATE_ID, activity_log: activityLog },
+      { onConflict: "id" }
     );
-  }
-
-  const membersData = (membersRes.data ?? []) as MemberRow[];
-  const tasksData = (tasksRes.data ?? []) as TaskRow[];
-  const redemptionsData = (redemptionsRes.data ?? []) as RedemptionRow[];
-
-  if (membersData.length === 0 && tasksData.length === 0) {
-    await upsertHouseholdToSupabase(INITIAL_HOUSEHOLD_STATE);
-    return INITIAL_HOUSEHOLD_STATE;
-  }
-
-  return {
-    members: membersData.map(fromMemberRow),
-    tasks: tasksData.map(fromTaskRow),
-    redemptions: redemptionsData.map(fromRedemptionRow),
-  };
-}
-
-export async function upsertHouseholdToSupabase(state: HouseholdState): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return;
-
-  const [mErr, tErr, rErr] = await Promise.all([
-    supabase.from("family_members").upsert(state.members.map(toMemberRow)),
-    supabase.from("chore_tasks").upsert(state.tasks.map(toTaskRow)),
-    supabase.from("reward_redemptions").upsert(state.redemptions.map(toRedemptionRow)),
-  ]);
-
-  if (mErr.error || tErr.error || rErr.error) {
-    throw new Error(
-      mErr.error?.message || tErr.error?.message || rErr.error?.message || "Supabase-Schreibfehler"
-    );
+  if (metaError && !metaError.message.includes("activity_log")) {
+    throw metaError;
   }
 }
 
-export function subscribeHouseholdChanges(onChange: () => void): () => void {
-  const supabase = getSupabaseClient();
-  if (!supabase) return () => {};
+export async function fetchHouseholdFromSupabase(
+  supabase: SupabaseClient
+): Promise<HouseholdState | null> {
+  return fetchHouseholdStateFromSupabase(supabase);
+}
 
+export async function upsertHouseholdToSupabase(
+  supabase: SupabaseClient,
+  state: HouseholdState
+): Promise<void> {
+  return saveHouseholdStateToSupabase(supabase, state);
+}
+
+export function subscribeHouseholdChanges(
+  supabase: SupabaseClient,
+  onChange: () => void
+): () => void {
   const channel = supabase
-    .channel("household-realtime")
-    .on("postgres_changes", { event: "*", schema: "public", table: "family_members" }, onChange)
-    .on("postgres_changes", { event: "*", schema: "public", table: "chore_tasks" }, onChange)
-    .on("postgres_changes", { event: "*", schema: "public", table: "reward_redemptions" }, onChange)
+    .channel("household-sync")
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "household_members" },
+      onChange
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "chore_tasks" },
+      onChange
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "redemptions" },
+      onChange
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "household_state" },
+      onChange
+    )
     .subscribe();
 
   return () => {

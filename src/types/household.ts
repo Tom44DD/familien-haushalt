@@ -6,6 +6,19 @@ export type RewardType = "screen_time_min" | "money_eur" | "both";
 
 export type TaskStatus = "open" | "pending_approval" | "approved";
 
+export type RedemptionStatus = "requested" | "fulfilled" | "rejected";
+
+export type ActivityCategory = "task" | "reward" | "system";
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  actorId: string;
+  actorName: string;
+  category: ActivityCategory;
+  message: string;
+}
+
 export type HouseholdMember = FamilyMember;
 
 export interface FamilyMember {
@@ -39,12 +52,16 @@ export interface RewardRedemption {
   label: string;
   type: "screen_time_min" | "money_eur";
   amount: number;
-  status: "requested" | "fulfilled";
+  status: RedemptionStatus;
+  rejectionReason?: string;
   createdAt: string;
 }
+
+export type Redemption = RewardRedemption;
 
 export interface HouseholdState {
   members: FamilyMember[];
   tasks: ChoreTask[];
   redemptions: RewardRedemption[];
+  activityLog?: ActivityLogEntry[];
 }
