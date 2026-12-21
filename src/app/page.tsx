@@ -1,7 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
+import { getSupabaseClient } from "@/lib/supabase";
+import {
+  fetchHouseholdFromSupabase,
+  subscribeHouseholdChanges,
+  upsertHouseholdToSupabase,
+} from "@/lib/householdDb";
 import {
   Cadence,
   ChoreTask,
@@ -51,6 +57,11 @@ export default function HomePage() {
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
   const [hydrated, setHydrated] = useState(false);
 
+  // Sync-Status
+  const cloudEnabled = Boolean(getSupabaseClient());
+  const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "live" | "error">("local");
+  const [syncError, setSyncError] = useState<string>("");
+
   // Eltern-PIN-Status
   const [pinHash, setPinHash] = useState<string | null>(null);
   const [parentUnlocked, setParentUnlocked] = useState(false);
@@ -67,6 +78,48 @@ export default function HomePage() {
   const [rewardType, setRewardType] = useState<RewardType>("screen_time_min");
   const [screenTimeMin, setScreenTimeMin] = useState<number>(15);
   const [moneyEur, setMoneyEur] = useState<number>(0);
+
+  const reloadFromCloud = useCallback(async () => {
+    if (!cloudEnabled) return;
+    setSyncStatus("syncing");
+    try {
+      const remote = await fetchHouseholdFromSupabase();
+      if (remote) {
+        setState(remote);
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(remote));
+        setSyncError("");
+        setSyncStatus("live");
+      }
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : "Sync fehlgeschlagen");
+      setSyncStatus("error");
+    }
+  }, [cloudEnabled]);
+
+  const commitState = useCallback(
+    async (updater: (prev: HouseholdState) => HouseholdState) => {
+      setState((prev) => {
+        const next = updater(prev);
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+
+        if (cloudEnabled) {
+          setSyncStatus("syncing");
+          void upsertHouseholdToSupabase(next)
+            .then(() => {
+              setSyncError("");
+              setSyncStatus("live");
+            })
+            .catch((err) => {
+              setSyncError(err instanceof Error ? err.message : "Speichern fehlgeschlagen");
+              setSyncStatus("error");
+            });
+        }
+
+        return next;
+      });
+    },
+    [cloudEnabled]
+  );
 
   useEffect(() => {
     try {
@@ -93,9 +146,13 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    if (!hydrated) return;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  }, [state, hydrated]);
+    if (!hydrated || !cloudEnabled) return;
+    void reloadFromCloud();
+    const unsubscribe = subscribeHouseholdChanges(() => {
+      void reloadFromCloud();
+    });
+    return unsubscribe;
+  }, [hydrated, cloudEnabled, reloadFromCloud]);
 
   const activeUser = useMemo(
     () => state.members.find((m) => m.id === activeUserId) ?? state.members[0],
@@ -108,12 +165,7 @@ export default function HomePage() {
     const target = state.members.find((m) => m.id === memberId);
     if (!target) return;
 
-    if (target.role === "child") {
-      setActiveUserId(memberId);
-      return;
-    }
-
-    if (parentUnlocked) {
+    if (target.role === "child" || parentUnlocked) {
       setActiveUserId(memberId);
       return;
     }
@@ -173,7 +225,7 @@ export default function HomePage() {
 
   function markCompleted(taskId: string) {
     const now = new Date().toISOString();
-    setState((prev) => ({
+    void commitState((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) =>
         t.id === taskId
@@ -191,7 +243,7 @@ export default function HomePage() {
   function approveTask(taskId: string) {
     if (!isParent) return;
     const now = new Date().toISOString();
-    setState((prev) => {
+    void commitState((prev) => {
       const task = prev.tasks.find((t) => t.id === taskId);
       if (!task || task.status === "approved") return prev;
 
@@ -235,7 +287,7 @@ export default function HomePage() {
   function reopenTask(taskId: string) {
     if (!isParent) return;
     const now = new Date().toISOString();
-    setState((prev) => ({
+    void commitState((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) =>
         t.id === taskId
@@ -268,7 +320,7 @@ export default function HomePage() {
       updatedAt: new Date().toISOString(),
     };
 
-    setState((prev) => ({
+    void commitState((prev) => ({
       ...prev,
       tasks: [newTask, ...prev.tasks],
     }));
@@ -281,7 +333,7 @@ export default function HomePage() {
     const child = state.members.find((m) => m.role === "child");
     if (!child || child.screenTimeBalanceMin < minutes) return;
 
-    setState((prev) => ({
+    void commitState((prev) => ({
       ...prev,
       members: prev.members.map((m) =>
         m.id === child.id
@@ -305,7 +357,7 @@ export default function HomePage() {
 
   function fulfillRedemption(id: string) {
     if (!isParent) return;
-    setState((prev) => ({
+    void commitState((prev) => ({
       ...prev,
       redemptions: prev.redemptions.map((r) =>
         r.id === id ? { ...r, status: "fulfilled" } : r
@@ -315,8 +367,7 @@ export default function HomePage() {
 
   function resetDemo() {
     if (!isParent) return;
-    setState(INITIAL_HOUSEHOLD_STATE);
-    window.localStorage.removeItem(STORAGE_KEY);
+    void commitState(() => INITIAL_HOUSEHOLD_STATE);
   }
 
   const childMember = state.members.find((m) => m.role === "child");
@@ -325,10 +376,32 @@ export default function HomePage() {
     <main className="mx-auto max-w-4xl px-4 py-6 space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Familien-Haushalt</h1>
+          <div className="flex items-center gap-3">
+            <h1 className="text-2xl font-bold tracking-tight">Familien-Haushalt</h1>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                syncStatus === "live"
+                  ? "bg-emerald-500/20 text-emerald-300"
+                  : syncStatus === "syncing"
+                  ? "bg-amber-400/20 text-amber-200"
+                  : syncStatus === "error"
+                  ? "bg-rose-500/20 text-rose-300"
+                  : "bg-slate-800 text-slate-300"
+              }`}
+            >
+              {syncStatus === "live"
+                ? "Cloud Live"
+                : syncStatus === "syncing"
+                ? "Synchronisiert..."
+                : syncStatus === "error"
+                ? "Sync-Fehler"
+                : "Nur lokal"}
+            </span>
+          </div>
           <p className="text-sm text-slate-400">
             Wochen- & Monatsplan, Aufgaben-Freigabe und Bonus-Konto
           </p>
+          {syncError && <p className="text-xs text-rose-400">{syncError}</p>}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -359,7 +432,6 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* Konto-Übersicht */}
       <section className="grid gap-4 sm:grid-cols-3">
         {state.members.map((m) => (
           <div
@@ -393,7 +465,6 @@ export default function HomePage() {
         ))}
       </section>
 
-      {/* Schnell-Einlösung für Spielzeit */}
       {childMember && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
           <div className="text-sm">
@@ -418,7 +489,6 @@ export default function HomePage() {
         </section>
       )}
 
-      {/* Filter & Aufgabenliste */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold">Aufgabenplan</h2>
@@ -511,7 +581,6 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Einlösungen */}
       <section className="space-y-2.5">
         <h2 className="text-lg font-semibold">Einlösungen & Wünsche</h2>
         {state.redemptions.length === 0 ? (
@@ -544,7 +613,6 @@ export default function HomePage() {
         )}
       </section>
 
-      {/* Eltern-Bereich: Neue Aufgabe */}
       {isParent && (
         <form
           onSubmit={createTask}
@@ -582,7 +650,7 @@ export default function HomePage() {
               onChange={(e) => setAssigneeId(e.target.value)}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
             >
-              <option value="mia">Mia (wird im Jan. 8)</option>
+              <option value="mia">Mia</option>
               <option value="any">Jeder (frei wählbar)</option>
               <option value="tom">Tom</option>
               <option value="romina">Romina</option>
