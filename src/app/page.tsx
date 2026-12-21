@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { getSupabaseClient } from "@/lib/supabase";
 import {
@@ -79,6 +79,7 @@ export default function HomePage() {
   const cloudEnabled = Boolean(getSupabaseClient());
   const [syncStatus, setSyncStatus] = useState<"local" | "syncing" | "live" | "error">("local");
   const [syncError, setSyncError] = useState<string>("");
+  const syncInFlightRef = useRef(false);
 
   // Eltern-PIN-Status
   const [pinHash, setPinHash] = useState<string | null>(null);
@@ -98,8 +99,9 @@ export default function HomePage() {
   const [moneyEur, setMoneyEur] = useState<number>(0);
 
   const reloadFromCloud = useCallback(async () => {
-    if (!cloudEnabled) return;
-    setSyncStatus("syncing");
+    if (!cloudEnabled || syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+
     try {
       const remote = await fetchHouseholdFromSupabase();
       if (remote) {
@@ -112,6 +114,8 @@ export default function HomePage() {
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : "Sync fehlgeschlagen");
       setSyncStatus("error");
+    } finally {
+      syncInFlightRef.current = false;
     }
   }, [cloudEnabled]);
 
@@ -122,7 +126,9 @@ export default function HomePage() {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
 
         if (cloudEnabled) {
-          setSyncStatus("syncing");
+          queueMicrotask(() => {
+            setSyncStatus("syncing");
+          });
           void upsertHouseholdToSupabase(next)
             .then(() => {
               setSyncError("");
@@ -174,11 +180,40 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!hydrated || !cloudEnabled) return;
-    void reloadFromCloud();
+    let active = true;
+
+    const runInitialSync = async () => {
+      queueMicrotask(() => {
+        if (active) setSyncStatus("syncing");
+      });
+
+      try {
+        const remote = await fetchHouseholdFromSupabase();
+        if (!active || !remote) return;
+        const cleaned = sanitizeHouseholdState(remote) ?? remote;
+        setState(cleaned);
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+        setSyncError("");
+        setSyncStatus("live");
+      } catch (err) {
+        if (!active) return;
+        setSyncError(err instanceof Error ? err.message : "Sync fehlgeschlagen");
+        setSyncStatus("error");
+      }
+    };
+
+    void runInitialSync();
+
     const unsubscribe = subscribeHouseholdChanges(() => {
-      void reloadFromCloud();
+      if (active) {
+        void reloadFromCloud();
+      }
     });
-    return unsubscribe;
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [hydrated, cloudEnabled, reloadFromCloud]);
 
   const activeUser = useMemo(
