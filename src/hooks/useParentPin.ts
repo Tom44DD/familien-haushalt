@@ -1,115 +1,137 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
-const PIN_HASH_KEY = "familien_haushalt_pin_hash_v1";
+const PIN_HASH_KEY = "familien_haushalt_parent_pin_hash_v1";
 const PARENT_UNLOCK_KEY = "familien_haushalt_parent_unlocked_v1";
 
+export type PinModalMode = "setup" | "verify" | null;
+
+function readInitialPinHash(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(PIN_HASH_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function readInitialParentUnlocked(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.sessionStorage.getItem(PARENT_UNLOCK_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 async function hashPin(pin: string): Promise<string> {
-  const data = new TextEncoder().encode(pin);
-  const digest = await window.crypto.subtle.digest("SHA-256", data);
+  const encoded = new TextEncoder().encode(pin);
+  const digest = await crypto.subtle.digest("SHA-256", encoded);
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
 
 export function useParentPin(onUnlockSuccess?: (memberId: string) => void) {
-  const [pinHash, setPinHash] = useState<string | null>(null);
-  const [parentUnlocked, setParentUnlocked] = useState(false);
-  const [pinModalMode, setPinModalMode] = useState<"setup" | "unlock" | null>(null);
+  const [pinHash, setPinHash] = useState<string | null>(readInitialPinHash);
+  const [parentUnlocked, setParentUnlocked] = useState<boolean>(readInitialParentUnlocked);
+  const [pendingMemberId, setPendingMemberId] = useState<string | null>(null);
+  const [pinModalMode, setPinModalMode] = useState<PinModalMode>(null);
   const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState("");
-  const [pendingUserId, setPendingUserId] = useState<string | null>(null);
-
-  useEffect(() => {
-    try {
-      const savedHash = window.localStorage.getItem(PIN_HASH_KEY);
-      if (savedHash) setPinHash(savedHash);
-      setParentUnlocked(window.sessionStorage.getItem(PARENT_UNLOCK_KEY) === "1");
-    } catch {
-      // Ignorieren bei Storage-Restriktionen
-    }
-  }, []);
+  const [pinError, setPinError] = useState<string | null>(null);
 
   const openPinForMember = useCallback(
     (memberId: string) => {
-      setPendingUserId(memberId);
+      setPendingMemberId(memberId);
       setPinInput("");
-      setPinError("");
-      setPinModalMode(pinHash ? "unlock" : "setup");
+      setPinError(null);
+      setPinModalMode(pinHash ? "verify" : "setup");
     },
     [pinHash]
   );
 
   const closePinModal = useCallback(() => {
     setPinModalMode(null);
+    setPendingMemberId(null);
     setPinInput("");
-    setPinError("");
+    setPinError(null);
   }, []);
 
   const resetPinToSetup = useCallback(() => {
+    setPinHash(null);
+    setParentUnlocked(false);
+    setPinInput("");
+    setPinError(null);
+    setPinModalMode("setup");
     try {
       window.localStorage.removeItem(PIN_HASH_KEY);
       window.sessionStorage.removeItem(PARENT_UNLOCK_KEY);
     } catch {
       // Ignorieren bei Storage-Restriktionen
     }
-    setPinHash(null);
-    setParentUnlocked(false);
-    setPinInput("");
-    setPinError("");
-    setPinModalMode("setup");
   }, []);
-
-  const submitPin = useCallback(
-    async (e: React.FormEvent) => {
-      e.preventDefault();
-      const cleaned = pinInput.trim();
-      if (!/^\d{4}$/.test(cleaned)) {
-        setPinError("Bitte genau 4 Ziffern eingeben.");
-        return;
-      }
-
-      const digest = await hashPin(cleaned);
-
-      if (pinModalMode === "setup") {
-        window.localStorage.setItem(PIN_HASH_KEY, digest);
-        window.sessionStorage.setItem(PARENT_UNLOCK_KEY, "1");
-        setPinHash(digest);
-        setParentUnlocked(true);
-        if (pendingUserId) onUnlockSuccess?.(pendingUserId);
-        closePinModal();
-        return;
-      }
-
-      if (digest !== pinHash) {
-        setPinError("Falscher PIN.");
-        return;
-      }
-
-      window.sessionStorage.setItem(PARENT_UNLOCK_KEY, "1");
-      setParentUnlocked(true);
-      if (pendingUserId) onUnlockSuccess?.(pendingUserId);
-      closePinModal();
-    },
-    [pinInput, pinModalMode, pinHash, pendingUserId, onUnlockSuccess, closePinModal]
-  );
 
   const lockParentMode = useCallback(() => {
-    window.sessionStorage.removeItem(PARENT_UNLOCK_KEY);
     setParentUnlocked(false);
+    try {
+      window.sessionStorage.removeItem(PARENT_UNLOCK_KEY);
+    } catch {
+      // Ignorieren bei Storage-Restriktionen
+    }
   }, []);
 
+  const submitPin = useCallback(async () => {
+    const normalized = pinInput.trim();
+    if (!/^\d{4,8}$/.test(normalized)) {
+      setPinError("Bitte 4 bis 8 Ziffern eingeben.");
+      return;
+    }
+
+    const digest = await hashPin(normalized);
+
+    if (pinModalMode === "setup") {
+      setPinHash(digest);
+      setParentUnlocked(true);
+      try {
+        window.localStorage.setItem(PIN_HASH_KEY, digest);
+        window.sessionStorage.setItem(PARENT_UNLOCK_KEY, "1");
+      } catch {
+        // Ignorieren bei Storage-Restriktionen
+      }
+      const targetId = pendingMemberId;
+      closePinModal();
+      if (targetId) onUnlockSuccess?.(targetId);
+      return;
+    }
+
+    if (digest !== pinHash) {
+      setPinError("PIN ist nicht korrekt.");
+      return;
+    }
+
+    setParentUnlocked(true);
+    try {
+      window.sessionStorage.setItem(PARENT_UNLOCK_KEY, "1");
+    } catch {
+      // Ignorieren bei Storage-Restriktionen
+    }
+    const targetId = pendingMemberId;
+    closePinModal();
+    if (targetId) onUnlockSuccess?.(targetId);
+  }, [closePinModal, onUnlockSuccess, pendingMemberId, pinHash, pinInput, pinModalMode]);
+
   return {
+    pinHash,
     parentUnlocked,
     pinModalMode,
     pinInput,
-    setPinInput,
     pinError,
+    setPinInput,
     openPinForMember,
     closePinModal,
     resetPinToSetup,
-    submitPin,
     lockParentMode,
+    submitPin,
   };
 }

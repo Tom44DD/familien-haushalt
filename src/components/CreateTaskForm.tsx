@@ -15,6 +15,8 @@ type CreateTaskFormProps = {
   }) => void;
 };
 
+const PARENT_ASSIGNEES = new Set(["tom", "romina"]);
+
 export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -24,18 +26,40 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
   const [screenTimeMin, setScreenTimeMin] = useState<number>(15);
   const [moneyEur, setMoneyEur] = useState<number>(0);
 
+  const isParentAssignee = PARENT_ASSIGNEES.has(assigneeId);
+
+  function handleAssigneeChange(nextAssigneeId: string) {
+    setAssigneeId(nextAssigneeId);
+    if (PARENT_ASSIGNEES.has(nextAssigneeId)) {
+      setScreenTimeMin(0);
+      setMoneyEur(0);
+      setRewardType("screen_time_min");
+    }
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
+
+    const safeMin = isParentAssignee
+      ? 0
+      : Number.isFinite(screenTimeMin)
+        ? Math.max(0, screenTimeMin)
+        : 0;
+    const safeEur = isParentAssignee
+      ? 0
+      : Number.isFinite(moneyEur)
+        ? Math.max(0, moneyEur)
+        : 0;
 
     onCreate({
       title: title.trim(),
       description: description.trim(),
       cadence,
       assigneeId,
-      rewardType,
-      screenTimeMin: Number.isFinite(screenTimeMin) ? Math.max(0, screenTimeMin) : 0,
-      moneyEur: Number.isFinite(moneyEur) ? Math.max(0, moneyEur) : 0,
+      rewardType: isParentAssignee ? "screen_time_min" : rewardType,
+      screenTimeMin: safeMin,
+      moneyEur: safeEur,
     });
 
     setTitle("");
@@ -76,43 +100,52 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
         </select>
         <select
           value={assigneeId}
-          onChange={(e) => setAssigneeId(e.target.value)}
+          onChange={(e) => handleAssigneeChange(e.target.value)}
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
         >
           <option value="mia">Mia</option>
           <option value="any">Jeder (frei wählbar)</option>
-          <option value="tom">Tom</option>
-          <option value="romina">Romina</option>
+          <option value="tom">Tom (ohne Konto)</option>
+          <option value="romina">Romina (ohne Konto)</option>
         </select>
-        <select
-          value={rewardType}
-          onChange={(e) => setRewardType(e.target.value as RewardType)}
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-        >
-          <option value="screen_time_min">Bonus-Spielzeit (Min.)</option>
-          <option value="money_eur">Geldbetrag (€)</option>
-          <option value="both">Spielzeit + Geld</option>
-        </select>
-        <div className="grid grid-cols-2 gap-2">
-          <input
-            type="number"
-            min={0}
-            step={5}
-            value={screenTimeMin}
-            onChange={(e) => setScreenTimeMin(Number(e.target.value))}
-            placeholder="Minuten"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-          />
-          <input
-            type="number"
-            min={0}
-            step={0.5}
-            value={moneyEur}
-            onChange={(e) => setMoneyEur(Number(e.target.value))}
-            placeholder="Euro"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-          />
-        </div>
+
+        {isParentAssignee ? (
+          <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-400 sm:col-span-2">
+            Eltern-Aufgaben dienen nur der Koordination und erzeugen kein Guthaben oder Streak.
+          </div>
+        ) : (
+          <>
+            <select
+              value={rewardType}
+              onChange={(e) => setRewardType(e.target.value as RewardType)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+            >
+              <option value="screen_time_min">Bonus-Spielzeit (Min.)</option>
+              <option value="money_eur">Geldbetrag (€)</option>
+              <option value="both">Spielzeit + Geld</option>
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                min={0}
+                step={5}
+                value={screenTimeMin}
+                onChange={(e) => setScreenTimeMin(Number(e.target.value))}
+                placeholder="Minuten"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+              />
+              <input
+                type="number"
+                min={0}
+                step={0.5}
+                value={moneyEur}
+                onChange={(e) => setMoneyEur(Number(e.target.value))}
+                placeholder="Euro"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+              />
+            </div>
+          </>
+        )}
       </div>
       <button
         type="submit"

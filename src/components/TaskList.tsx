@@ -45,10 +45,15 @@ export function TaskList({
   onReopen,
   onEditTask,
 }: TaskListProps) {
+  function findMember(id?: string) {
+    if (!id || id === "any") return undefined;
+    return members.find((m) => m.id === id);
+  }
+
   function memberName(id?: string) {
     if (!id) return "—";
     if (id === "any") return "Alle";
-    return members.find((m) => m.id === id)?.name ?? id;
+    return findMember(id)?.name ?? id;
   }
 
   return (
@@ -81,12 +86,19 @@ export function TaskList({
         <ul className="space-y-2.5">
           {tasks.map((task) => {
             const badge = STATUS_BADGE[task.status];
+            const assignee = findMember(task.assigneeId);
+            const isParentAssignee = assignee?.role === "parent";
+
             const rewardText: string[] = [];
-            if (task.rewardType === "screen_time_min" || task.rewardType === "both") {
-              rewardText.push(`${task.screenTimeMin} Min.`);
-            }
-            if (task.rewardType === "money_eur" || task.rewardType === "both") {
-              rewardText.push(`${task.moneyEur.toFixed(2).replace(".", ",")} €`);
+            if (!isParentAssignee) {
+              if (task.rewardType === "screen_time_min" || task.rewardType === "both") {
+                if (task.screenTimeMin > 0) rewardText.push(`${task.screenTimeMin} Min.`);
+              }
+              if (task.rewardType === "money_eur" || task.rewardType === "both") {
+                if (task.moneyEur > 0) {
+                  rewardText.push(`${task.moneyEur.toFixed(2).replace(".", ",")} €`);
+                }
+              }
             }
 
             return (
@@ -109,8 +121,12 @@ export function TaskList({
                   <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
                     <span>{CADENCE_LABELS[task.cadence]}</span>
                     <span>Zuweisung: {memberName(task.assigneeId)}</span>
-                    {rewardText.length > 0 && (
-                      <span className="text-emerald-400">Belohnung: {rewardText.join(" + ")}</span>
+                    {isParentAssignee ? (
+                      <span className="text-slate-400">Ohne Guthaben</span>
+                    ) : (
+                      rewardText.length > 0 && (
+                        <span className="text-emerald-400">Belohnung: {rewardText.join(" + ")}</span>
+                      )
                     )}
                     {task.completedById && (
                       <span>Erledigt von: {memberName(task.completedById)}</span>

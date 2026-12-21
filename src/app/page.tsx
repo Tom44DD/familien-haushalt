@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
@@ -24,42 +24,58 @@ import { applyDueChoreResets } from "@/lib/choreReset";
 import { mapEmailToMemberId } from "@/lib/householdAuthMap";
 import { Cadence, ChoreTask, FamilyMember, RewardType } from "@/types/household";
 
+const emptySubscribe = () => () => {};
+
 export default function HomePage() {
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
   const auth = useHouseholdAuth();
   const cloudEnabled = auth.supabaseConfigured && Boolean(auth.session);
   const { state, syncStatus, syncError, commitState } = useHouseholdSync(cloudEnabled);
 
-  const [activeUserId, setActiveUserId] = useState<string>("mia");
+  const [selectedUserId, setSelectedUserId] = useState<string>("mia");
+  const [sessionOverrideUserId, setSessionOverrideUserId] = useState<{
+    sessionKey: string;
+    memberId: string;
+  } | null>(null);
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
-  const matchedSessionKeyRef = useRef<string | null>(null);
   const autoResetSignatureRef = useRef<string | null>(null);
 
-  const pin = useParentPin((memberId) => setActiveUserId(memberId));
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const sessionKey = auth.session?.user?.id ?? null;
 
   const members: FamilyMember[] =
     state.members.length > 0 ? state.members : INITIAL_HOUSEHOLD_STATE.members;
 
-  useEffect(() => {
-    const sessionKey = auth.session?.user?.id ?? null;
-    if (!sessionKey) {
-      matchedSessionKeyRef.current = null;
-      return;
-    }
-    if (matchedSessionKeyRef.current === sessionKey) return;
+  const mappedSessionMemberId = useMemo(() => {
+    if (!sessionKey) return null;
+    return mapEmailToMemberId(auth.userEmail, members) ?? null;
+  }, [sessionKey, auth.userEmail, members]);
 
-    const mappedId = mapEmailToMemberId(auth.userEmail, members);
-    if (mappedId) {
-      matchedSessionKeyRef.current = sessionKey;
-      setActiveUserId(mappedId);
+  const activeUserId = useMemo(() => {
+    if (
+      sessionKey &&
+      sessionOverrideUserId &&
+      sessionOverrideUserId.sessionKey === sessionKey
+    ) {
+      return sessionOverrideUserId.memberId;
     }
-  }, [auth.session?.user?.id, auth.userEmail, members]);
+    if (sessionKey && mappedSessionMemberId) {
+      return mappedSessionMemberId;
+    }
+    return selectedUserId;
+  }, [sessionKey, sessionOverrideUserId, mappedSessionMemberId, selectedUserId]);
+
+  const pin = useParentPin((memberId) => {
+    setSelectedUserId(memberId);
+    if (sessionKey) {
+      setSessionOverrideUserId({ sessionKey, memberId });
+    }
+  });
 
   useEffect(() => {
     if (!mounted) return;
@@ -72,23 +88,24 @@ export default function HomePage() {
     autoResetSignatureRef.current = signature;
 
     const { resetCount } = applyDueChoreResets(state.tasks);
-    if (resetCount > 0) {
+    if (resetCount === 0) return;
+
+    void commitState((prev) => {
+      const result = applyDueChoreResets(prev.tasks);
+      if (result.resetCount === 0) return prev;
+      return {
+        ...prev,
+        tasks: result.tasks,
+        activityLog: appendActivityLog(prev.activityLog, {
+          actorId: "system",
+          actorName: "System",
+          category: "system",
+          message: `${result.resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`,
+        }),
+      };
+    }).then(() => {
       setResetNotice(`${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`);
-      void commitState((prev) => {
-        const result = applyDueChoreResets(prev.tasks);
-        if (result.resetCount === 0) return prev;
-        return {
-          ...prev,
-          tasks: result.tasks,
-          activityLog: appendActivityLog(prev.activityLog, {
-            actorId: "system",
-            actorName: "System",
-            category: "system",
-            message: `${result.resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`,
-          }),
-        };
-      });
-    }
+    });
   }, [mounted, state.tasks, commitState]);
 
   const activeUser: FamilyMember = useMemo(
@@ -120,7 +137,10 @@ export default function HomePage() {
     if (!target) return;
 
     if (target.role === "child" || pin.parentUnlocked) {
-      setActiveUserId(memberId);
+      setSelectedUserId(memberId);
+      if (sessionKey) {
+        setSessionOverrideUserId({ sessionKey, memberId });
+      }
       return;
     }
 
@@ -128,12 +148,12 @@ export default function HomePage() {
   }
 
   function handleSignOut() {
-    matchedSessionKeyRef.current = null;
     autoResetSignatureRef.current = null;
     setEditingTaskId(null);
     setResetNotice(null);
+    setSessionOverrideUserId(null);
     pin.lockParentMode();
-    setActiveUserId("mia");
+    setSelectedUserId("mia");
     void auth.handleSignOut();
   }
 
@@ -167,13 +187,23 @@ export default function HomePage() {
       const task = prev.tasks.find((t) => t.id === taskId);
       if (!task || task.status === "approved") return prev;
 
-      const beneficiaryId =
+      const candidateId =
         task.completedById ?? (task.assigneeId !== "any" ? task.assigneeId : "mia");
+      const beneficiary = prev.members.find((m) => m.id === candidateId);
+      const canEarnReward = beneficiary?.role === "child";
 
       return {
         ...prev,
         members: prev.members.map((m) => {
-          if (m.id !== beneficiaryId) return m;
+          if (m.role === "parent") {
+            return {
+              ...m,
+              screenTimeBalanceMin: 0,
+              moneyBalanceEur: 0,
+              streakDays: 0,
+            };
+          }
+          if (!canEarnReward || m.id !== beneficiary.id) return m;
           const addMin =
             task.rewardType === "screen_time_min" || task.rewardType === "both"
               ? task.screenTimeMin
@@ -186,7 +216,7 @@ export default function HomePage() {
             ...m,
             screenTimeBalanceMin: m.screenTimeBalanceMin + addMin,
             moneyBalanceEur: Number((m.moneyBalanceEur + addEur).toFixed(2)),
-            streakDays: m.role === "child" ? m.streakDays + 1 : m.streakDays,
+            streakDays: m.streakDays + 1,
           };
         }),
         tasks: prev.tasks.map((t) =>
@@ -198,7 +228,9 @@ export default function HomePage() {
           actorId: activeUser.id,
           actorName: activeUser.name,
           category: "task",
-          message: `Aufgabe „${task.title}“ freigegeben.`,
+          message: canEarnReward
+            ? `Aufgabe „${task.title}“ freigegeben (Gutschrift an ${beneficiary.name}).`
+            : `Aufgabe „${task.title}“ als erledigt freigegeben (ohne Guthaben).`,
           timestamp: now,
         }),
       };
@@ -240,9 +272,15 @@ export default function HomePage() {
   }) {
     if (!isParent) return;
     const now = new Date().toISOString();
+    const assignee = members.find((m) => m.id === input.assigneeId);
+    const isParentAssignee = assignee?.role === "parent";
+
     const newTask: ChoreTask = {
       id: `t-${Date.now()}`,
       ...input,
+      rewardType: isParentAssignee ? "screen_time_min" : input.rewardType,
+      screenTimeMin: isParentAssignee ? 0 : input.screenTimeMin,
+      moneyEur: isParentAssignee ? 0 : input.moneyEur,
       status: "open",
       updatedAt: now,
     };
@@ -253,7 +291,7 @@ export default function HomePage() {
         actorId: activeUser.id,
         actorName: activeUser.name,
         category: "task",
-        message: `Aufgabe „${input.title}“ angelegt.`,
+        message: `Aufgabe „${newTask.title}“ angelegt.`,
         timestamp: now,
       }),
     }));
@@ -286,14 +324,25 @@ export default function HomePage() {
   ) {
     if (!isParent) return;
     const now = new Date().toISOString();
+    const assignee = members.find((m) => m.id === patch.assigneeId);
+    const isParentAssignee = assignee?.role === "parent";
+    const normalizedPatch = {
+      ...patch,
+      rewardType: isParentAssignee ? ("screen_time_min" as const) : patch.rewardType,
+      screenTimeMin: isParentAssignee ? 0 : patch.screenTimeMin,
+      moneyEur: isParentAssignee ? 0 : patch.moneyEur,
+    };
+
     void commitState((prev) => ({
       ...prev,
-      tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch, updatedAt: now } : t)),
+      tasks: prev.tasks.map((t) =>
+        t.id === taskId ? { ...t, ...normalizedPatch, updatedAt: now } : t
+      ),
       activityLog: appendActivityLog(prev.activityLog, {
         actorId: activeUser.id,
         actorName: activeUser.name,
         category: "task",
-        message: `Aufgabe „${patch.title}“ bearbeitet.`,
+        message: `Aufgabe „${normalizedPatch.title}“ bearbeitet.`,
         timestamp: now,
       }),
     }));
@@ -477,6 +526,11 @@ export default function HomePage() {
     if (!isParent) return;
     void commitState(() => ({
       ...INITIAL_HOUSEHOLD_STATE,
+      members: INITIAL_HOUSEHOLD_STATE.members.map((m) =>
+        m.role === "parent"
+          ? { ...m, screenTimeBalanceMin: 0, moneyBalanceEur: 0, streakDays: 0 }
+          : m
+      ),
       activityLog: appendActivityLog([], {
         actorId: activeUser.id,
         actorName: activeUser.name,
@@ -520,7 +574,10 @@ export default function HomePage() {
         onSelectMember={selectMember}
         onLockParent={() => {
           pin.lockParentMode();
-          setActiveUserId("mia");
+          setSelectedUserId("mia");
+          if (sessionKey) {
+            setSessionOverrideUserId({ sessionKey, memberId: "mia" });
+          }
         }}
         onSignOut={handleSignOut}
       />
@@ -599,6 +656,7 @@ export default function HomePage() {
 
       {isParent && editingTask && (
         <EditTaskModal
+          key={editingTask.id}
           task={editingTask}
           members={members}
           onSave={updateTask}
@@ -609,9 +667,9 @@ export default function HomePage() {
 
       {pin.pinModalMode && (
         <ParentPinModal
-          mode={pin.pinModalMode}
+          mode={pin.pinModalMode === "setup" ? "setup" : "unlock"}
           pinInput={pin.pinInput}
-          pinError={pin.pinError}
+          pinError={pin.pinError ?? ""}
           onPinChange={pin.setPinInput}
           onSubmit={pin.submitPin}
           onResetPin={pin.resetPinToSetup}

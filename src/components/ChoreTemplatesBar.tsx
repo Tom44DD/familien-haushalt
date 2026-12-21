@@ -19,9 +19,16 @@ export function ChoreTemplatesBar({
   members,
   onApplyTemplate,
 }: ChoreTemplatesBarProps) {
+  function findMember(assigneeId: string) {
+    if (!assigneeId || assigneeId === "any") return undefined;
+    return members.find((m) => m.id === assigneeId);
+  }
+
   function assigneeLabel(assigneeId: string) {
     if (assigneeId === "any") return "Alle";
-    return members.find((m) => m.id === assigneeId)?.name ?? assigneeId;
+    const member = findMember(assigneeId);
+    if (!member) return assigneeId;
+    return member.role === "parent" ? `${member.name} (ohne Konto)` : member.name;
   }
 
   return (
@@ -37,12 +44,19 @@ export function ChoreTemplatesBar({
 
       <div className="grid gap-2.5 sm:grid-cols-2">
         {CHORE_TEMPLATES.map((tpl) => {
+          const assignee = findMember(tpl.assigneeId);
+          const isParentAssignee = assignee?.role === "parent";
+
           const rewardParts: string[] = [];
-          if (tpl.rewardType === "screen_time_min" || tpl.rewardType === "both") {
-            rewardParts.push(`${tpl.screenTimeMin} Min.`);
-          }
-          if (tpl.rewardType === "money_eur" || tpl.rewardType === "both") {
-            rewardParts.push(`${tpl.moneyEur.toFixed(2).replace(".", ",")} €`);
+          if (!isParentAssignee) {
+            if (tpl.rewardType === "screen_time_min" || tpl.rewardType === "both") {
+              if (tpl.screenTimeMin > 0) rewardParts.push(`${tpl.screenTimeMin} Min.`);
+            }
+            if (tpl.rewardType === "money_eur" || tpl.rewardType === "both") {
+              if (tpl.moneyEur > 0) {
+                rewardParts.push(`${tpl.moneyEur.toFixed(2).replace(".", ",")} €`);
+              }
+            }
           }
 
           return (
@@ -60,10 +74,14 @@ export function ChoreTemplatesBar({
                 </div>
                 <p className="truncate text-sm font-medium text-slate-100">{tpl.title}</p>
                 <p className="line-clamp-2 text-xs text-slate-400">{tpl.description}</p>
-                {rewardParts.length > 0 && (
-                  <p className="text-[11px] text-emerald-400">
-                    Belohnung: {rewardParts.join(" + ")}
-                  </p>
+                {isParentAssignee ? (
+                  <p className="text-[11px] text-slate-400">Ohne Guthaben</p>
+                ) : (
+                  rewardParts.length > 0 && (
+                    <p className="text-[11px] text-emerald-400">
+                      Belohnung: {rewardParts.join(" + ")}
+                    </p>
+                  )
                 )}
               </div>
 

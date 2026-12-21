@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Cadence, ChoreTask, HouseholdMember, RewardType } from "@/types/household";
 
 type EditTaskModalProps = {
@@ -22,6 +22,34 @@ type EditTaskModalProps = {
   onClose: () => void;
 };
 
+function sanitizeRewards(
+  isParentAssignee: boolean,
+  rewardType: RewardType,
+  screenTimeMinRaw: string,
+  moneyEurRaw: string
+): {
+  rewardType: RewardType;
+  screenTimeMin: number;
+  moneyEur: number;
+} {
+  if (isParentAssignee) {
+    return {
+      rewardType: "screen_time_min",
+      screenTimeMin: 0,
+      moneyEur: 0,
+    };
+  }
+
+  const parsedMin = Number(screenTimeMinRaw);
+  const parsedEur = Number(moneyEurRaw);
+
+  return {
+    rewardType,
+    screenTimeMin: Number.isFinite(parsedMin) ? Math.max(0, Math.round(parsedMin)) : 0,
+    moneyEur: Number.isFinite(parsedEur) ? Math.max(0, Number(parsedEur.toFixed(2))) : 0,
+  };
+}
+
 export function EditTaskModal({
   task,
   members,
@@ -29,42 +57,55 @@ export function EditTaskModal({
   onDelete,
   onClose,
 }: EditTaskModalProps) {
+  const initialIsParent =
+    members.find((m) => m.id === task.assigneeId)?.role === "parent";
+
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
   const [cadence, setCadence] = useState<Cadence>(task.cadence);
   const [assigneeId, setAssigneeId] = useState(task.assigneeId);
-  const [rewardType, setRewardType] = useState<RewardType>(task.rewardType);
-  const [screenTimeMin, setScreenTimeMin] = useState(String(task.screenTimeMin));
-  const [moneyEur, setMoneyEur] = useState(String(task.moneyEur));
+  const [rewardType, setRewardType] = useState<RewardType>(
+    initialIsParent ? "screen_time_min" : task.rewardType
+  );
+  const [screenTimeMin, setScreenTimeMin] = useState(
+    initialIsParent ? "0" : String(task.screenTimeMin)
+  );
+  const [moneyEur, setMoneyEur] = useState(
+    initialIsParent ? "0" : String(task.moneyEur)
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  useEffect(() => {
-    setTitle(task.title);
-    setDescription(task.description);
-    setCadence(task.cadence);
-    setAssigneeId(task.assigneeId);
-    setRewardType(task.rewardType);
-    setScreenTimeMin(String(task.screenTimeMin));
-    setMoneyEur(String(task.moneyEur));
-    setConfirmDelete(false);
-  }, [task]);
+  const selectedMember = members.find((m) => m.id === assigneeId);
+  const isParentAssignee = selectedMember?.role === "parent";
+
+  function handleAssigneeChange(nextAssigneeId: string) {
+    setAssigneeId(nextAssigneeId);
+    const nextMember = members.find((m) => m.id === nextAssigneeId);
+    if (nextMember?.role === "parent") {
+      setScreenTimeMin("0");
+      setMoneyEur("0");
+      setRewardType("screen_time_min");
+    }
+  }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmedTitle = title.trim();
     if (!trimmedTitle) return;
 
-    const parsedMin = Math.max(0, Math.round(Number(screenTimeMin) || 0));
-    const parsedEur = Math.max(0, Number((Number(moneyEur) || 0).toFixed(2)));
+    const rewards = sanitizeRewards(
+      isParentAssignee,
+      rewardType,
+      screenTimeMin,
+      moneyEur
+    );
 
     onSave(task.id, {
       title: trimmedTitle,
       description: description.trim(),
       cadence,
       assigneeId,
-      rewardType,
-      screenTimeMin: parsedMin,
-      moneyEur: parsedEur,
+      ...rewards,
     });
   }
 
@@ -135,66 +176,72 @@ export function EditTaskModal({
               <select
                 id="edit-task-assignee"
                 value={assigneeId}
-                onChange={(e) => setAssigneeId(e.target.value)}
+                onChange={(e) => handleAssigneeChange(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
               >
                 <option value="any">Alle / Offen</option>
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name}
+                    {m.name} {m.role === "parent" ? "(ohne Konto)" : ""}
                   </option>
                 ))}
               </select>
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="space-y-1">
-              <label htmlFor="edit-task-reward" className="block text-xs text-slate-300">
-                Belohnungstyp
-              </label>
-              <select
-                id="edit-task-reward"
-                value={rewardType}
-                onChange={(e) => setRewardType(e.target.value as RewardType)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
-              >
-                <option value="screen_time_min">Spielzeit (Min.)</option>
-                <option value="money_eur">Geld (€)</option>
-                <option value="both">Beides</option>
-              </select>
+          {isParentAssignee ? (
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-400">
+              Eltern-Aufgaben dienen nur der Koordination und erzeugen kein Guthaben oder Streak.
             </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <label htmlFor="edit-task-reward" className="block text-xs text-slate-300">
+                  Belohnungstyp
+                </label>
+                <select
+                  id="edit-task-reward"
+                  value={rewardType}
+                  onChange={(e) => setRewardType(e.target.value as RewardType)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
+                >
+                  <option value="screen_time_min">Spielzeit (Min.)</option>
+                  <option value="money_eur">Geld (€)</option>
+                  <option value="both">Beides</option>
+                </select>
+              </div>
 
-            <div className="space-y-1">
-              <label htmlFor="edit-task-min" className="block text-xs text-slate-300">
-                Minuten
-              </label>
-              <input
-                id="edit-task-min"
-                type="number"
-                min={0}
-                step={5}
-                value={screenTimeMin}
-                onChange={(e) => setScreenTimeMin(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
-              />
-            </div>
+              <div className="space-y-1">
+                <label htmlFor="edit-task-min" className="block text-xs text-slate-300">
+                  Minuten
+                </label>
+                <input
+                  id="edit-task-min"
+                  type="number"
+                  min={0}
+                  step={5}
+                  value={screenTimeMin}
+                  onChange={(e) => setScreenTimeMin(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
+                />
+              </div>
 
-            <div className="space-y-1">
-              <label htmlFor="edit-task-eur" className="block text-xs text-slate-300">
-                Betrag (€)
-              </label>
-              <input
-                id="edit-task-eur"
-                type="number"
-                min={0}
-                step={0.5}
-                value={moneyEur}
-                onChange={(e) => setMoneyEur(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
-              />
+              <div className="space-y-1">
+                <label htmlFor="edit-task-eur" className="block text-xs text-slate-300">
+                  Betrag (€)
+                </label>
+                <input
+                  id="edit-task-eur"
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  value={moneyEur}
+                  onChange={(e) => setMoneyEur(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3">
             {!confirmDelete ? (
