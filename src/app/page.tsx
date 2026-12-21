@@ -51,6 +51,24 @@ function cadenceLabel(cadence: Cadence): string {
   }
 }
 
+function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Partial<HouseholdState>;
+  if (!Array.isArray(candidate.members) || !Array.isArray(candidate.tasks)) {
+    return null;
+  }
+
+  return {
+    members: candidate.members.map((m) =>
+      m.id === "mia" && typeof m.name === "string" && m.name.startsWith("Mia")
+        ? { ...m, name: "Mia" }
+        : m
+    ),
+    tasks: candidate.tasks,
+    redemptions: Array.isArray(candidate.redemptions) ? candidate.redemptions : [],
+  };
+}
+
 export default function HomePage() {
   const [state, setState] = useState<HouseholdState>(INITIAL_HOUSEHOLD_STATE);
   const [activeUserId, setActiveUserId] = useState<string>("mia");
@@ -85,8 +103,9 @@ export default function HomePage() {
     try {
       const remote = await fetchHouseholdFromSupabase();
       if (remote) {
-        setState(remote);
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(remote));
+        const cleaned = sanitizeHouseholdState(remote) ?? remote;
+        setState(cleaned);
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
         setSyncError("");
         setSyncStatus("live");
       }
@@ -122,27 +141,35 @@ export default function HomePage() {
   );
 
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as HouseholdState;
-        if (Array.isArray(parsed?.members) && Array.isArray(parsed?.tasks)) {
-          setState({
-            members: parsed.members,
-            tasks: parsed.tasks,
-            redemptions: Array.isArray(parsed.redemptions) ? parsed.redemptions : [],
-          });
+    let cancelled = false;
+
+    const hydrate = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+
+      try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = sanitizeHouseholdState(JSON.parse(raw));
+          if (parsed && !cancelled) {
+            setState(parsed);
+          }
         }
+        const savedHash = window.localStorage.getItem(PIN_HASH_KEY);
+        if (savedHash && !cancelled) setPinHash(savedHash);
+        const unlocked = window.sessionStorage.getItem(PARENT_UNLOCK_KEY) === "1";
+        if (!cancelled) setParentUnlocked(unlocked);
+      } catch {
+        // Fallback auf Seed-Daten
+      } finally {
+        if (!cancelled) setHydrated(true);
       }
-      const savedHash = window.localStorage.getItem(PIN_HASH_KEY);
-      if (savedHash) setPinHash(savedHash);
-      const unlocked = window.sessionStorage.getItem(PARENT_UNLOCK_KEY) === "1";
-      setParentUnlocked(unlocked);
-    } catch {
-      // Fallback auf Seed-Daten
-    } finally {
-      setHydrated(true);
-    }
+    };
+
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -399,7 +426,7 @@ export default function HomePage() {
             </span>
           </div>
           <p className="text-sm text-slate-400">
-            Wochen- & Monatsplan, Aufgaben-Freigabe und Bonus-Konto
+            Wochen- &amp; Monatsplan, Aufgaben-Freigabe und Bonus-Konto
           </p>
           {syncError && <p className="text-xs text-rose-400">{syncError}</p>}
         </div>
@@ -562,7 +589,7 @@ export default function HomePage() {
                       onClick={() => approveTask(task.id)}
                       className="rounded-lg bg-amber-400 px-3 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-300"
                     >
-                      Freigeben & gutschreiben
+                      Freigeben &amp; gutschreiben
                     </button>
                   )}
                   {task.status !== "open" && isParent && (
@@ -582,7 +609,7 @@ export default function HomePage() {
       </section>
 
       <section className="space-y-2.5">
-        <h2 className="text-lg font-semibold">Einlösungen & Wünsche</h2>
+        <h2 className="text-lg font-semibold">Einlösungen &amp; Wünsche</h2>
         {state.redemptions.length === 0 ? (
           <p className="text-sm text-slate-500">Noch keine Einlösungen.</p>
         ) : (
