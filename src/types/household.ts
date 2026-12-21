@@ -6,6 +6,8 @@ export type RewardType = "screen_time_min" | "money_eur" | "both";
 
 export type TaskStatus = "open" | "pending_approval" | "approved";
 
+export type HouseholdMember = FamilyMember;
+
 export interface FamilyMember {
   id: string;
   name: string;
