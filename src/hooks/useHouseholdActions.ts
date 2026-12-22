@@ -184,8 +184,12 @@ function collectDailyCompletedPayload(
   if (!hadOpenBefore || !allDoneNow) return null;
 
   const storageKey = `household:mia-daily-push-sent:${todayKey}`;
-  if (window.localStorage.getItem(storageKey)) return null;
-  window.localStorage.setItem(storageKey, "1");
+  try {
+    if (window.localStorage.getItem(storageKey)) return null;
+    window.localStorage.setItem(storageKey, "1");
+  } catch {
+    // Storage-Fehler ignorieren
+  }
 
   return {
     event: "daily_completed",

@@ -9,6 +9,7 @@ import {
   type GoalWithPause,
   type TaskWithPause,
 } from "@/lib/streakPauseState";
+import { getCadencePeriodKey } from "@/lib/taskCadenceReset";
 import type { HouseholdState, StreakScheduleMode } from "@/types/household";
 
 type StateWithPause = HouseholdState & {
@@ -29,6 +30,22 @@ interface UseStreakAutoResetParams {
   commitState: CommitStateFn;
   onResetNotice: (message: string) => void;
   resetSignatureRef?: React.MutableRefObject<string | null>;
+}
+
+function isApprovedOutsideCurrentPeriod(
+  task: HouseholdState["tasks"][number],
+  now: Date
+): boolean {
+  if (task.status !== "approved" || task.cadence === "once") {
+    return false;
+  }
+  const updatedMs = Date.parse(task.updatedAt);
+  if (!Number.isFinite(updatedMs)) {
+    return false;
+  }
+  const approvedPeriod = getCadencePeriodKey(task.cadence, new Date(updatedMs));
+  const currentPeriod = getCadencePeriodKey(task.cadence, now);
+  return approvedPeriod !== currentPeriod;
 }
 
 export function useStreakAutoReset({
@@ -53,6 +70,7 @@ export function useStreakAutoReset({
   useEffect(() => {
     if (!mounted) return;
 
+    const now = new Date();
     const todayKey = getBerlinTodayKey();
     const {
       globalPauseActive,
@@ -90,23 +108,28 @@ export function useStreakAutoReset({
     if (signatureRef.current === signature) return;
     signatureRef.current = signature;
 
-    const { resetCount } = applyDueChoreResets(
+    const { resetCount: dueResetCount } = applyDueChoreResets(
       state.tasks,
-      new Date(),
+      now,
       resetOptions
     );
+    const periodReopenCount = state.tasks.filter((t) =>
+      isApprovedOutsideCurrentPeriod(t, now)
+    ).length;
+    const totalResetCount = dueResetCount + periodReopenCount;
 
-    if (resetCount === 0 && !hasExpiredPause) return;
+    if (totalResetCount === 0 && !hasExpiredPause) return;
 
     void Promise.resolve(
       commitState((prev) => {
+        const cycleNow = new Date();
         const prevWithPause = prev as StateWithPause;
         const prevGlobalActive = isPauseActive(
           Boolean(prevWithPause.streakPaused),
           prevWithPause.streakPausedUntil,
           todayKey
         );
-        const result = applyDueChoreResets(prev.tasks, new Date(), {
+        const result = applyDueChoreResets(prev.tasks, cycleNow, {
           globalPaused: prevGlobalActive,
           globalScheduleMode: prevWithPause.streakScheduleMode ?? "daily",
         });
@@ -129,28 +152,42 @@ export function useStreakAutoReset({
           return g;
         });
 
+        let reopenedCount = 0;
         const nextTasks = result.tasks.map((t) => {
           const s = (t as TaskWithPause).streak;
-          if (
+          const nextStreak =
             s?.enabled &&
             s.paused &&
             s.pausedUntil &&
             !isPauseActive(s.paused, s.pausedUntil, todayKey)
-          ) {
+              ? {
+                  ...s,
+                  paused: false,
+                  pauseReason: undefined,
+                  pausedAt: undefined,
+                  pausedUntil: undefined,
+                }
+              : t.streak;
+
+          if (isApprovedOutsideCurrentPeriod(t, cycleNow)) {
+            reopenedCount += 1;
             return {
               ...t,
-              streak: {
-                ...s,
-                paused: false,
-                pauseReason: undefined,
-                pausedAt: undefined,
-                pausedUntil: undefined,
-              },
+              status: "open" as const,
+              completedById: undefined,
+              approvedById: undefined,
+              updatedAt: cycleNow.toISOString(),
+              ...(nextStreak !== undefined ? { streak: nextStreak } : {}),
             };
+          }
+
+          if (nextStreak !== t.streak) {
+            return { ...t, streak: nextStreak };
           }
           return t;
         });
 
+        const effectiveResetCount = result.resetCount + reopenedCount;
         const clearGlobal =
           Boolean(prevWithPause.streakPaused) &&
           Boolean(prevWithPause.streakPausedUntil) &&
@@ -160,18 +197,18 @@ export function useStreakAutoReset({
           (g, i) => g !== (prev.streakGoals ?? [])[i]
         );
         const changedTasks =
-          result.resetCount > 0 ||
+          effectiveResetCount > 0 ||
           nextTasks.some((t, i) => t !== prev.tasks[i]);
 
         if (!clearGlobal && !changedGoals && !changedTasks) return prev;
 
         let nextLog = prev.activityLog;
-        if (result.resetCount > 0) {
+        if (effectiveResetCount > 0) {
           nextLog = appendActivityLog(nextLog, {
             actorId: "system",
             actorName: "System",
             category: "system",
-            message: `${result.resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`,
+            message: `${effectiveResetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`,
           });
         }
         if (clearGlobal || changedGoals || changedTasks) {
@@ -199,9 +236,9 @@ export function useStreakAutoReset({
         } as HouseholdState;
       })
     ).then(() => {
-      if (resetCount > 0) {
+      if (totalResetCount > 0) {
         onResetNotice(
-          `${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
+          `${totalResetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
         );
       }
     });

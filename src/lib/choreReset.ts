@@ -1,3 +1,4 @@
+import { getCadencePeriodKey } from "@/lib/taskCadenceReset";
 import type { ChoreTask, StreakScheduleMode } from "@/types/household";
 
 const BERLIN_TZ = "Europe/Berlin";
@@ -46,24 +47,14 @@ function getBerlinDateParts(isoOrDate: string | Date): {
   };
 }
 
-function getPeriodKey(cadence: ChoreTask["cadence"], isoOrDate: string | Date): string | null {
+function getPeriodKey(
+  cadence: ChoreTask["cadence"],
+  isoOrDate: string | Date
+): string | null {
   if (cadence === "once") return null;
-
-  const { year, month, day, weekdayMon0 } = getBerlinDateParts(isoOrDate);
-
-  if (cadence === "daily") {
-    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  }
-
-  if (cadence === "weekly") {
-    const utcMidnight = new Date(Date.UTC(year, month - 1, day - weekdayMon0));
-    const y = utcMidnight.getUTCFullYear();
-    const m = String(utcMidnight.getUTCMonth() + 1).padStart(2, "0");
-    const d = String(utcMidnight.getUTCDate()).padStart(2, "0");
-    return `${y}-${m}-${d}`;
-  }
-
-  return `${year}-${String(month).padStart(2, "0")}`;
+  const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  if (!Number.isFinite(date.getTime())) return null;
+  return getCadencePeriodKey(cadence, date);
 }
 
 export function isWeekendInBerlin(now: Date = new Date()): boolean {

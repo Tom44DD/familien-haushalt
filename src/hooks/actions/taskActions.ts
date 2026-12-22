@@ -3,11 +3,17 @@ import type { ChoreTemplate } from "@/data/choreTemplates";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { appendActivityLog } from "@/lib/activityLog";
 import { applyDueChoreResets } from "@/lib/choreReset";
+import {
+  addDaysToDateKey,
+  getBerlinTodayKey,
+  isPauseActive,
+} from "@/lib/streakPause";
 import type {
   Cadence,
   ChoreTask,
   HouseholdState,
   RewardType,
+  StreakScheduleMode,
   TaskStreakConfig,
 } from "@/types/household";
 import type { ActionActor } from "./redemptionActions";
@@ -15,6 +21,16 @@ import type { ActionActor } from "./redemptionActions";
 type CreateTaskInputWithArea = CreateTaskInput & {
   area?: ChoreTemplate["area"] | string;
   streak?: TaskStreakConfig;
+};
+
+type StreakConfigWithPause = TaskStreakConfig & {
+  pausedUntil?: string;
+};
+
+type StateWithPause = HouseholdState & {
+  streakPaused?: boolean;
+  streakPausedUntil?: string;
+  streakScheduleMode?: StreakScheduleMode;
 };
 
 function normalizeDueDate(
@@ -26,28 +42,38 @@ function normalizeDueDate(
   return trimmed ? trimmed : undefined;
 }
 
-function getTodayIsoDate(nowIso: string): string {
-  return nowIso.slice(0, 10);
-}
-
-function getYesterdayIsoDate(nowIso: string): string {
-  const date = new Date(nowIso);
-  date.setUTCDate(date.getUTCDate() - 1);
-  return date.toISOString().slice(0, 10);
+function getBerlinDateKeyFromIso(nowIso: string): string {
+  const parsed = new Date(nowIso);
+  if (!Number.isFinite(parsed.getTime())) {
+    return getBerlinTodayKey();
+  }
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  return formatter.format(parsed);
 }
 
 function normalizeStreakConfig(
   streak: TaskStreakConfig | undefined,
   fallbackTargetDays = 7
-): TaskStreakConfig {
+): StreakConfigWithPause {
+  const s = streak as StreakConfigWithPause | undefined;
   return {
-    enabled: Boolean(streak?.enabled),
-    count: Math.max(0, Math.round(Number(streak?.count) || 0)),
+    enabled: Boolean(s?.enabled),
+    count: Math.max(0, Math.round(Number(s?.count) || 0)),
     targetDays: Math.max(
       1,
-      Math.round(Number(streak?.targetDays) || fallbackTargetDays)
+      Math.round(Number(s?.targetDays) || fallbackTargetDays)
     ),
-    lastApprovedDate: streak?.lastApprovedDate,
+    lastApprovedDate: s?.lastApprovedDate,
+    ...(s?.scheduleMode ? { scheduleMode: s.scheduleMode } : {}),
+    ...(s?.paused !== undefined ? { paused: Boolean(s.paused) } : {}),
+    ...(s?.pauseReason ? { pauseReason: s.pauseReason } : {}),
+    ...(s?.pausedAt ? { pausedAt: s.pausedAt } : {}),
+    ...(s?.pausedUntil ? { pausedUntil: s.pausedUntil } : {}),
   };
 }
 
@@ -102,8 +128,8 @@ export function applyApproveTask(
   const beneficiary = prev.members.find((m) => m.id === beneficiaryId);
   const isChildBeneficiary = beneficiary?.role === "child";
 
-  const today = getTodayIsoDate(now);
-  const yesterday = getYesterdayIsoDate(now);
+  const today = getBerlinDateKeyFromIso(now);
+  const yesterday = addDaysToDateKey(today, -1);
 
   const prevStreak = target.streak?.enabled
     ? normalizeStreakConfig(target.streak)
@@ -483,7 +509,19 @@ export function applyManualReset(
   actor: ActionActor,
   onResetNotice: (message: string | null) => void
 ): HouseholdState {
-  const { tasks, resetCount } = applyDueChoreResets(prev.tasks);
+  const now = new Date();
+  const todayKey = getBerlinTodayKey();
+  const stateWithPause = prev as StateWithPause;
+  const globalPaused = isPauseActive(
+    Boolean(stateWithPause.streakPaused),
+    stateWithPause.streakPausedUntil,
+    todayKey
+  );
+
+  const { tasks, resetCount } = applyDueChoreResets(prev.tasks, now, {
+    globalPaused,
+    globalScheduleMode: stateWithPause.streakScheduleMode ?? "daily",
+  });
   if (resetCount === 0) {
     onResetNotice("Keine fälligen wiederkehrenden Resets gefunden.");
     return prev;
@@ -500,6 +538,7 @@ export function applyManualReset(
       actorName: actor.name,
       category: "system",
       message: `${resetCount} wiederkehrende Aufgabe(n) manuell zurückgesetzt.`,
+      timestamp: now.toISOString(),
     }),
   };
 }

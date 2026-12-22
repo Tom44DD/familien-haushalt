@@ -29,6 +29,7 @@ import { useStreakAutoReset } from "@/hooks/useStreakAutoReset";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
 import { getBerlinTodayKey } from "@/lib/streakPause";
 import { type GoalWithPause, isTaskStreakPausedNow } from "@/lib/streakPauseState";
+import { isApprovedTaskHiddenUntilNextCycle } from "@/lib/taskCadenceReset";
 import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 const emptySubscribe = () => () => {};
@@ -187,10 +188,12 @@ export default function HomePage() {
 
   const miaDailyTasks = useMemo(() => {
     const todayKey = getBerlinTodayKey();
+    const now = new Date();
     return state.tasks.filter(
       (t) =>
         t.cadence === "daily" &&
         (t.assigneeId === childId || t.assigneeId === "any") &&
+        !isApprovedTaskHiddenUntilNextCycle(t, now) &&
         !isTaskStreakPausedNow(
           t,
           Boolean(stateWithPause.streakPaused),
@@ -258,8 +261,10 @@ export default function HomePage() {
 
   const visibleTasks = useMemo(() => {
     const todayKey = getBerlinTodayKey();
+    const now = new Date();
     const filtered = state.tasks.filter((t) => {
       if (filterCadence !== "all" && t.cadence !== filterCadence) return false;
+      if (isApprovedTaskHiddenUntilNextCycle(t, now)) return false;
       if (
         isTaskStreakPausedNow(
           t,

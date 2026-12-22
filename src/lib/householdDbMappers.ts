@@ -12,6 +12,7 @@ import type {
   RewardType,
   StreakGoal,
   StreakScheduleMode,
+  TaskStreakConfig,
   TaskStatus,
   WishGoal,
 } from "@/types/household";
@@ -32,6 +33,7 @@ export type TaskRow = {
   title: string;
   description: string;
   cadence: Cadence;
+  due_date?: string | null;
   assignee_id: string;
   reward_type: RewardType;
   screen_time_min: number;
@@ -65,6 +67,10 @@ export type HouseholdPauseMeta = {
 
 export type HouseholdStateWithPause = HouseholdState & HouseholdPauseMeta;
 
+type StreakWithPause = TaskStreakConfig & {
+  pausedUntil?: string;
+};
+
 export function normalizeRedemptionStatus(value: unknown): RedemptionStatus {
   if (value === "fulfilled" || value === "rejected") return value;
   return "requested";
@@ -89,6 +95,36 @@ export function normalizeScheduleMode(
 ): StreakScheduleMode | undefined {
   if (value === "weekdays" || value === "daily") return value;
   return undefined;
+}
+
+function normalizeTaskStreak(value: unknown): StreakWithPause | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const s = value as Record<string, unknown>;
+  const count = Number(s.count);
+  const targetDays = Number(s.targetDays);
+  const scheduleMode = normalizeScheduleMode(s.scheduleMode);
+
+  return {
+    enabled: Boolean(s.enabled),
+    count: Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0,
+    targetDays: Number.isFinite(targetDays)
+      ? Math.max(1, Math.round(targetDays))
+      : 7,
+    ...(typeof s.lastApprovedDate === "string" && s.lastApprovedDate.trim()
+      ? { lastApprovedDate: s.lastApprovedDate.trim() }
+      : {}),
+    ...(scheduleMode ? { scheduleMode } : {}),
+    ...(typeof s.paused === "boolean" ? { paused: s.paused } : {}),
+    ...(typeof s.pauseReason === "string" && s.pauseReason.trim()
+      ? { pauseReason: s.pauseReason.trim() }
+      : {}),
+    ...(typeof s.pausedAt === "string" && s.pausedAt.trim()
+      ? { pausedAt: s.pausedAt.trim() }
+      : {}),
+    ...(typeof s.pausedUntil === "string" && s.pausedUntil.trim()
+      ? { pausedUntil: s.pausedUntil.trim() }
+      : {}),
+  };
 }
 
 export function normalizeActivityLog(value: unknown): ActivityLogEntry[] {
@@ -221,6 +257,8 @@ export function mapRowsToHouseholdState(params: {
     pauseMeta,
   } = params;
 
+  const fallbackIso = new Date(0).toISOString();
+
   const members: FamilyMember[] = memberRows.map((m) => ({
     id: m.id,
     name: m.name,
@@ -231,21 +269,32 @@ export function mapRowsToHouseholdState(params: {
     streakDays: Number(m.streak_days) || 0,
   }));
 
-  const tasks: ChoreTask[] = taskRows.map((t) => ({
-    id: t.id,
-    title: t.title,
-    description: t.description ?? "",
-    cadence: t.cadence,
-    assigneeId: t.assignee_id,
-    rewardType: t.reward_type,
-    screenTimeMin: Number(t.screen_time_min) || 0,
-    moneyEur: Number(t.money_eur) || 0,
-    status: t.status,
-    completedById: t.completed_by_id ?? undefined,
-    approvedById: t.approved_by_id ?? undefined,
-    updatedAt: t.updated_at,
-    ...(t.streak ? { streak: t.streak } : {}),
-  }));
+  const tasks: ChoreTask[] = taskRows.map((t) => {
+    const normalizedStreak = normalizeTaskStreak(t.streak);
+    const updatedAt =
+      typeof t.updated_at === "string" && t.updated_at.trim()
+        ? t.updated_at
+        : fallbackIso;
+
+    return {
+      id: t.id,
+      title: t.title,
+      description: t.description ?? "",
+      cadence: t.cadence,
+      ...(typeof t.due_date === "string" && t.due_date.trim()
+        ? { dueDate: t.due_date.trim() }
+        : {}),
+      assigneeId: t.assignee_id,
+      rewardType: t.reward_type,
+      screenTimeMin: Number(t.screen_time_min) || 0,
+      moneyEur: Number(t.money_eur) || 0,
+      status: t.status,
+      completedById: t.completed_by_id ?? undefined,
+      approvedById: t.approved_by_id ?? undefined,
+      updatedAt,
+      ...(normalizedStreak ? { streak: normalizedStreak } : {}),
+    };
+  });
 
   const redemptions: RewardRedemption[] = redemptionRows.map((r) => ({
     id: r.id,
