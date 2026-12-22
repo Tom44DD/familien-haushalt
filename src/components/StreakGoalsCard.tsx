@@ -129,12 +129,14 @@ export function StreakGoalsCard({
   streakPausedUntil = "",
   streakScheduleMode = "daily",
   onToggleGlobalPause,
+  onChangeGlobalScheduleMode,
   onSaveGoal,
   onDeleteGoal,
   onClaimBonus,
   onClaimMilestone,
 }: StreakGoalsCardProps) {
   const todayKey = getBerlinTodayKey();
+  const normalizedGlobalMode = normalizeScheduleMode(streakScheduleMode);
   const globalPauseActive = isPauseActive(
     streakPaused,
     streakPausedUntil,
@@ -171,9 +173,11 @@ export function StreakGoalsCard({
       streakGoals.map((g) => ({
         ...g,
         rewardType: normalizeStreakRewardType(g.rewardType),
-        scheduleMode: normalizeScheduleMode(g.scheduleMode ?? streakScheduleMode),
+        scheduleMode: normalizeScheduleMode(
+          g.scheduleMode ?? normalizedGlobalMode
+        ),
       })),
-    [streakGoals, streakScheduleMode]
+    [streakGoals, normalizedGlobalMode]
   );
 
   const draftMilestones = useMemo(() => {
@@ -222,7 +226,7 @@ export function StreakGoalsCard({
       active: true,
       milestones: DEFAULT_MILESTONES,
       claimedMilestones: [],
-      scheduleMode: streakScheduleMode,
+      scheduleMode: normalizedGlobalMode,
       paused: false,
       pauseReason: "",
       pausedUntil: "",
@@ -245,7 +249,9 @@ export function StreakGoalsCard({
       ...goal,
       rewardType: baseType,
       milestones: ms,
-      scheduleMode: normalizeScheduleMode(goal.scheduleMode ?? streakScheduleMode),
+      scheduleMode: normalizeScheduleMode(
+        goal.scheduleMode ?? normalizedGlobalMode
+      ),
       paused: Boolean(goal.paused),
       pauseReason: goal.pauseReason ?? "",
       pausedUntil: goal.pausedUntil ?? "",
@@ -333,7 +339,9 @@ export function StreakGoalsCard({
         milestones: goal.milestones,
         claimedMilestones: goal.claimedMilestones,
         milestoneRewards: goal.milestoneRewards,
-        scheduleMode: normalizeScheduleMode(goal.scheduleMode ?? streakScheduleMode),
+        scheduleMode: normalizeScheduleMode(
+          goal.scheduleMode ?? normalizedGlobalMode
+        ),
         paused: false,
         pauseReason: undefined,
         pausedAt: undefined,
@@ -354,12 +362,12 @@ export function StreakGoalsCard({
             </h2>
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                streakScheduleMode === "weekdays"
+                normalizedGlobalMode === "weekdays"
                   ? "bg-sky-500/15 text-sky-300"
                   : "bg-slate-800 text-slate-300"
               }`}
             >
-              {streakScheduleMode === "weekdays"
+              {normalizedGlobalMode === "weekdays"
                 ? "Mo–Fr (Wochenende frei)"
                 : "Täglich (Mo–So)"}
             </span>
@@ -380,6 +388,20 @@ export function StreakGoalsCard({
 
         {isParent && (
           <div className="flex flex-wrap items-center gap-1.5">
+            {onChangeGlobalScheduleMode && (
+              <select
+                aria-label="Globaler Streak-Rhythmus"
+                value={normalizedGlobalMode}
+                onChange={(e) =>
+                  onChangeGlobalScheduleMode(normalizeScheduleMode(e.target.value))
+                }
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200"
+              >
+                <option value="daily">Täglich</option>
+                <option value="weekdays">Mo–Fr</option>
+              </select>
+            )}
+
             {onToggleGlobalPause && (
               <button
                 type="button"
@@ -429,7 +451,7 @@ export function StreakGoalsCard({
               : child.streakDays;
 
             const goalMode = normalizeScheduleMode(
-              goal.scheduleMode ?? streakScheduleMode
+              goal.scheduleMode ?? normalizedGlobalMode
             );
             const goalPauseActive = isPauseActive(
               goal.paused,
@@ -604,8 +626,8 @@ export function StreakGoalsCard({
         <StreakPauseModal
           key={
             pauseTarget.kind === "goal"
-              ? `goal-${pauseTarget.goal.id}-${pauseTarget.goal.pauseReason ?? ""}-${pauseTarget.goal.pausedUntil ?? ""}`
-              : `global-${streakPauseReason}-${streakPausedUntil}`
+              ? `goal-${pauseTarget.goal.id}`
+              : "global"
           }
           open={true}
           title={
@@ -647,7 +669,7 @@ export function StreakGoalsCard({
                 claimedMilestones: goal.claimedMilestones,
                 milestoneRewards: goal.milestoneRewards,
                 scheduleMode: normalizeScheduleMode(
-                  goal.scheduleMode ?? streakScheduleMode
+                  goal.scheduleMode ?? normalizedGlobalMode
                 ),
                 paused: true,
                 pauseReason: reason,

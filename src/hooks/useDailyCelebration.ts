@@ -31,6 +31,8 @@ export function useDailyCelebration({
 
   const internalKeyRef = useRef<string | null>(null);
   const celebrationKeyRef = resetKeyRef ?? internalKeyRef;
+  const dismissedKeysRef = useRef<Set<string>>(new Set());
+  const prevEligibleRef = useRef(false);
 
   const todayKey = getBerlinTodayKey();
   const storageKey = `household:mia-daily-celebrated:${todayKey}`;
@@ -41,14 +43,28 @@ export function useDailyCelebration({
     (isChildAccount || activeUserId === childId);
 
   useEffect(() => {
+    const wasEligible = prevEligibleRef.current;
+    prevEligibleRef.current = isEligible;
+
     if (!isEligible || typeof window === "undefined") return;
 
-    const alreadyCelebrated =
-      celebrationKeyRef.current === storageKey ||
-      Boolean(window.localStorage.getItem(storageKey));
+    // Erneuter Übergang von false -> true erlaubt erneutes Anzeigen in der Session
+    if (!wasEligible) {
+      dismissedKeysRef.current.delete(storageKey);
+    }
 
-    if (alreadyCelebrated) {
-      celebrationKeyRef.current = storageKey;
+    if (dismissedKeysRef.current.has(storageKey)) {
+      return;
+    }
+
+    let storedDone = false;
+    try {
+      storedDone = window.localStorage.getItem(storageKey) === "1";
+    } catch {
+      storedDone = false;
+    }
+
+    if (storedDone && celebrationKeyRef.current !== storageKey && !wasEligible) {
       return;
     }
 
@@ -56,11 +72,17 @@ export function useDailyCelebration({
 
     const timer = window.setTimeout(() => {
       setCelebrationState((prev) =>
-        prev.key === storageKey ? prev : { key: storageKey, open: true }
+        prev.key === storageKey && prev.open
+          ? prev
+          : { key: storageKey, open: true }
       );
     }, 0);
 
-    if ("Notification" in window && Notification.permission === "granted") {
+    if (
+      !storedDone &&
+      "Notification" in window &&
+      Notification.permission === "granted"
+    ) {
       try {
         new Notification(`Glückwunsch, ${childName}!`, {
           body: `Toll gemacht – alle ${completedCount} täglichen Aufgaben für heute sind erledigt.`,
@@ -80,15 +102,21 @@ export function useDailyCelebration({
   ]);
 
   const closeCelebration = () => {
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(storageKey, "1");
-    }
+    dismissedKeysRef.current.add(storageKey);
     celebrationKeyRef.current = storageKey;
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(storageKey, "1");
+      } catch {
+        // Storage-Fehler ignorieren
+      }
+    }
     setCelebrationState({ key: storageKey, open: false });
   };
 
   const showCelebration =
     isEligible &&
+    !dismissedKeysRef.current.has(storageKey) &&
     celebrationState.key === storageKey &&
     celebrationState.open;
 

@@ -108,7 +108,13 @@ export default function HomePage() {
   const dailyCelebrationKeyRef = useRef<string | null>(null);
 
   const sessionKey = auth.session?.user?.id ?? null;
-  const stateWithPause = state as typeof state & { streakPausedUntil?: string };
+  const stateWithPause = state as typeof state & {
+    streakPaused?: boolean;
+    streakPauseReason?: string;
+    streakPausedAt?: string;
+    streakPausedUntil?: string;
+    streakScheduleMode?: "daily" | "weekdays";
+  };
   const globalPausedUntil = stateWithPause.streakPausedUntil;
   const streakGoalsWithPause = useMemo(
     () => (state.streakGoals ?? []) as GoalWithPause[],
@@ -176,8 +182,10 @@ export default function HomePage() {
     return members.find((m) => m.role === "child");
   }, [isChildAccount, activeUser, members]);
 
+  const childId = childMember?.id ?? "mia";
+  const isChildContext = isChildAccount || activeUser.id === childId;
+
   const miaDailyTasks = useMemo(() => {
-    const childId = childMember?.id ?? "mia";
     const todayKey = getBerlinTodayKey();
     return state.tasks.filter(
       (t) =>
@@ -185,7 +193,7 @@ export default function HomePage() {
         (t.assigneeId === childId || t.assigneeId === "any") &&
         !isTaskStreakPausedNow(
           t,
-          Boolean(state.streakPaused),
+          Boolean(stateWithPause.streakPaused),
           globalPausedUntil,
           streakGoalsWithPause,
           todayKey
@@ -193,8 +201,8 @@ export default function HomePage() {
     );
   }, [
     state.tasks,
-    childMember?.id,
-    state.streakPaused,
+    childId,
+    stateWithPause.streakPaused,
     globalPausedUntil,
     streakGoalsWithPause,
   ]);
@@ -208,9 +216,9 @@ export default function HomePage() {
   } = useDailyCelebration({
     mounted,
     allDailyDone: allMiaDailyDone,
-    isChildAccount,
+    isChildAccount: isChildContext,
     activeUserId: activeUser.id,
-    childId: childMember?.id ?? "mia",
+    childId,
     childName: childMember?.name ?? "Mia",
     completedCount: miaDailyTasks.length,
     resetKeyRef: dailyCelebrationKeyRef,
@@ -255,7 +263,7 @@ export default function HomePage() {
       if (
         isTaskStreakPausedNow(
           t,
-          Boolean(state.streakPaused),
+          Boolean(stateWithPause.streakPaused),
           globalPausedUntil,
           streakGoalsWithPause,
           todayKey
@@ -282,7 +290,7 @@ export default function HomePage() {
     });
   }, [
     state.tasks,
-    state.streakPaused,
+    stateWithPause.streakPaused,
     globalPausedUntil,
     streakGoalsWithPause,
     filterCadence,
@@ -461,10 +469,10 @@ export default function HomePage() {
           streakGoals={state.streakGoals ?? []}
           tasks={state.tasks}
           isParent={isParent}
-          streakPaused={Boolean(state.streakPaused)}
-          streakPauseReason={state.streakPauseReason ?? ""}
+          streakPaused={Boolean(stateWithPause.streakPaused)}
+          streakPauseReason={stateWithPause.streakPauseReason ?? ""}
           streakPausedUntil={globalPausedUntil ?? ""}
-          streakScheduleMode={state.streakScheduleMode ?? "daily"}
+          streakScheduleMode={stateWithPause.streakScheduleMode ?? "daily"}
           onToggleGlobalPause={actions.toggleGlobalStreakPause}
           onChangeGlobalScheduleMode={actions.changeGlobalStreakScheduleMode}
           onSaveGoal={actions.saveStreakGoal}

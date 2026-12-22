@@ -24,7 +24,13 @@ export function StreakPauseModal({
 }: StreakPauseModalProps) {
   const todayKey = getBerlinTodayKey();
   const [reason, setReason] = useState(() => initialReason.trim() || "Urlaub");
-  const [until, setUntil] = useState(() => initialUntil || "");
+  const [until, setUntil] = useState(() => initialUntil.trim());
+
+  useEffect(() => {
+    if (!open) return;
+    setReason(initialReason.trim() || "Urlaub");
+    setUntil(initialUntil.trim());
+  }, [open, initialReason, initialUntil]);
 
   useEffect(() => {
     if (!open) return;
@@ -39,12 +45,13 @@ export function StreakPauseModal({
 
   if (!open) return null;
 
-  const isUntilInPast = Boolean(until && until < todayKey);
+  const trimmedUntil = until.trim();
+  const isUntilInPast = Boolean(trimmedUntil && trimmedUntil < todayKey);
 
   function handleConfirm() {
     if (isUntilInPast) return;
     const normalizedReason = reason.trim() || "Urlaub";
-    onConfirm(normalizedReason, until || undefined);
+    onConfirm(normalizedReason, trimmedUntil || undefined);
   }
 
   return (

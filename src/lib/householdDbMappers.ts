@@ -4,6 +4,7 @@ import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import type {
   ActivityLogEntry,
   Cadence,
+  ChoreTask,
   FamilyMember,
   HouseholdState,
   RedemptionStatus,
@@ -40,6 +41,7 @@ export type TaskRow = {
   approved_by_id: string | null;
   updated_at: string;
   sort_order: number;
+  streak?: ChoreTask["streak"];
 };
 
 export type RedemptionRow = {
@@ -229,7 +231,7 @@ export function mapRowsToHouseholdState(params: {
     streakDays: Number(m.streak_days) || 0,
   }));
 
-  const tasks = taskRows.map((t) => ({
+  const tasks: ChoreTask[] = taskRows.map((t) => ({
     id: t.id,
     title: t.title,
     description: t.description ?? "",
@@ -242,6 +244,7 @@ export function mapRowsToHouseholdState(params: {
     completedById: t.completed_by_id ?? undefined,
     approvedById: t.approved_by_id ?? undefined,
     updatedAt: t.updated_at,
+    ...(t.streak ? { streak: t.streak } : {}),
   }));
 
   const redemptions: RewardRedemption[] = redemptionRows.map((r) => ({
@@ -254,6 +257,8 @@ export function mapRowsToHouseholdState(params: {
     rejectionReason: r.rejection_reason ?? undefined,
     createdAt: r.created_at,
   }));
+
+  const hasExplicitPauseState = pauseMeta?.streakPaused !== undefined;
 
   return {
     members,
@@ -268,18 +273,30 @@ export function mapRowsToHouseholdState(params: {
     wishGoals,
     wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
     streakGoals,
-    ...(pauseMeta?.streakPaused !== undefined
-      ? { streakPaused: pauseMeta.streakPaused }
-      : {}),
-    ...(pauseMeta?.streakPauseReason
-      ? { streakPauseReason: pauseMeta.streakPauseReason }
-      : {}),
-    ...(pauseMeta?.streakPausedAt
-      ? { streakPausedAt: pauseMeta.streakPausedAt }
-      : {}),
-    ...(pauseMeta?.streakPausedUntil
-      ? { streakPausedUntil: pauseMeta.streakPausedUntil }
-      : {}),
+    ...(hasExplicitPauseState
+      ? {
+          streakPaused: Boolean(pauseMeta?.streakPaused),
+          streakPauseReason: pauseMeta?.streakPaused
+            ? pauseMeta.streakPauseReason
+            : undefined,
+          streakPausedAt: pauseMeta?.streakPaused
+            ? pauseMeta.streakPausedAt
+            : undefined,
+          streakPausedUntil: pauseMeta?.streakPaused
+            ? pauseMeta.streakPausedUntil
+            : undefined,
+        }
+      : {
+          ...(pauseMeta?.streakPauseReason
+            ? { streakPauseReason: pauseMeta.streakPauseReason }
+            : {}),
+          ...(pauseMeta?.streakPausedAt
+            ? { streakPausedAt: pauseMeta.streakPausedAt }
+            : {}),
+          ...(pauseMeta?.streakPausedUntil
+            ? { streakPausedUntil: pauseMeta.streakPausedUntil }
+            : {}),
+        }),
     ...(pauseMeta?.streakScheduleMode
       ? { streakScheduleMode: pauseMeta.streakScheduleMode }
       : {}),

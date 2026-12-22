@@ -24,7 +24,7 @@ import {
   HOUSEHOLD_STATE_ID,
   upsertHouseholdMetaRow,
 } from "@/lib/householdDbMeta";
-import { HouseholdState } from "@/types/household";
+import { HouseholdState, StreakGoal } from "@/types/household";
 
 export const HOUSEHOLD_STORAGE_KEY = "familien_haushalt_v2";
 export { HOUSEHOLD_STATE_ID };
@@ -35,11 +35,59 @@ export interface LinkedMemberSession {
   role: "parent" | "child";
 }
 
+type StreakGoalWithPause = StreakGoal & {
+  paused?: boolean;
+  pauseReason?: string;
+  pausedAt?: string;
+  pausedUntil?: string;
+  milestones?: number[];
+  claimedMilestones?: number[];
+  milestoneRewards?: Record<
+    number,
+    { rewardType: "screen_time_min" | "money_eur"; rewardAmount: number }
+  >;
+};
+
+function mergeStreakGoalPauseFields(
+  sanitizedGoals: StreakGoal[],
+  rawGoals: unknown
+): StreakGoal[] {
+  if (!Array.isArray(rawGoals) || rawGoals.length === 0) {
+    return sanitizedGoals;
+  }
+
+  const rawById = new Map<string, StreakGoalWithPause>();
+  for (const entry of rawGoals) {
+    if (!entry || typeof entry !== "object") continue;
+    const candidate = entry as StreakGoalWithPause;
+    if (typeof candidate.id === "string" && candidate.id.trim()) {
+      rawById.set(candidate.id, candidate);
+    }
+  }
+
+  return sanitizedGoals.map((goal) => {
+    const raw = rawById.get(goal.id);
+    if (!raw) return goal;
+    const g = goal as StreakGoalWithPause;
+
+    return {
+      ...goal,
+      paused: g.paused ?? raw.paused,
+      pauseReason: g.pauseReason ?? raw.pauseReason,
+      pausedAt: g.pausedAt ?? raw.pausedAt,
+      pausedUntil: g.pausedUntil ?? raw.pausedUntil,
+      milestones: g.milestones ?? raw.milestones,
+      claimedMilestones: g.claimedMilestones ?? raw.claimedMilestones,
+      milestoneRewards: g.milestoneRewards ?? raw.milestoneRewards,
+    } as StreakGoal;
+  });
+}
+
 function buildSanitizedStreakGoals(
   memberRows: MemberRow[],
   rawStreakGoals: unknown
 ) {
-  return (
+  const sanitizedGoals =
     sanitizeHouseholdState({
       members: memberRows.map((m) => ({
         id: m.id,
@@ -52,8 +100,9 @@ function buildSanitizedStreakGoals(
       })),
       tasks: [],
       streakGoals: rawStreakGoals ?? [],
-    })?.streakGoals ?? []
-  );
+    })?.streakGoals ?? [];
+
+  return mergeStreakGoalPauseFields(sanitizedGoals, rawStreakGoals);
 }
 
 export function loadLocalHouseholdState(): HouseholdState {
@@ -77,9 +126,21 @@ export function loadLocalHouseholdState(): HouseholdState {
       parsed.deletedTemplateIds ?? parsed.deleted_template_ids
     );
     const deletedSet = new Set(deletedTemplateIds);
+    const streakGoals = mergeStreakGoalPauseFields(
+      sanitized.streakGoals ?? [],
+      parsed.streakGoals
+    );
 
     return {
       ...sanitized,
+      streakGoals,
+      streakPaused: sanitized.streakPaused ?? Boolean(parsed.streakPaused),
+      streakPauseReason: sanitized.streakPauseReason ?? parsed.streakPauseReason,
+      streakPausedAt: sanitized.streakPausedAt ?? parsed.streakPausedAt,
+      streakPausedUntil: sanitized.streakPausedUntil ?? parsed.streakPausedUntil,
+      streakScheduleMode:
+        sanitized.streakScheduleMode ??
+        normalizeScheduleMode(parsed.streakScheduleMode),
       redemptions: Array.isArray(parsed.redemptions)
         ? parsed.redemptions.map((r) => ({
             ...r,
@@ -108,7 +169,10 @@ export function saveLocalHouseholdState(state: HouseholdState): void {
       ...state,
       streakGoals: state.streakGoals ?? [],
     }) as HouseholdStateWithPause | null;
-    const streakGoals = sanitized?.streakGoals ?? [];
+    const streakGoals = mergeStreakGoalPauseFields(
+      sanitized?.streakGoals ?? [],
+      state.streakGoals
+    );
     const deletedTemplateIds = normalizeStringArray(state.deletedTemplateIds);
     const deletedSet = new Set(deletedTemplateIds);
     const hiddenTemplateIds = normalizeStringArray(state.hiddenTemplateIds).filter(
@@ -282,10 +346,15 @@ export async function fetchHouseholdStateFromSupabase(
   const pauseMeta: HouseholdPauseMeta = hasPauseCols
     ? {
         streakPaused: Boolean(metaRow?.streak_paused),
-        streakPauseReason: metaRow?.streak_pause_reason ?? undefined,
-        streakPausedAt: metaRow?.streak_paused_at ?? undefined,
-        streakPausedUntil: metaRow?.streak_paused_until ?? undefined,
-        streakScheduleMode: normalizeScheduleMode(metaRow?.streak_schedule_mode),
+        streakPauseReason:
+          metaRow?.streak_pause_reason ?? localFallback.streakPauseReason,
+        streakPausedAt:
+          metaRow?.streak_paused_at ?? localFallback.streakPausedAt,
+        streakPausedUntil:
+          metaRow?.streak_paused_until ?? localFallback.streakPausedUntil,
+        streakScheduleMode:
+          normalizeScheduleMode(metaRow?.streak_schedule_mode) ??
+          localFallback.streakScheduleMode,
       }
     : {
         streakPaused: localFallback.streakPaused,
@@ -457,7 +526,10 @@ export async function saveHouseholdStateToSupabase(
     ...state,
     streakGoals: state.streakGoals ?? [],
   }) as HouseholdStateWithPause | null;
-  const streakGoals = sanitized?.streakGoals ?? [];
+  const streakGoals = mergeStreakGoalPauseFields(
+    sanitized?.streakGoals ?? [],
+    state.streakGoals
+  );
 
   await upsertHouseholdMetaRow(supabase, {
     id: HOUSEHOLD_STATE_ID,
