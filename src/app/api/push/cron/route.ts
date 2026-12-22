@@ -193,7 +193,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const staleIds: string[] = [];
+  const staleIdSet = new Set<string>();
   let sent = 0;
 
   await Promise.all(
@@ -208,26 +208,49 @@ export async function GET(req: Request) {
         );
         sent += 1;
       } catch (err: unknown) {
-        const statusCode =
-          typeof err === "object" && err !== null && "statusCode" in err
-            ? Number((err as { statusCode?: number }).statusCode)
-            : 0;
+        const record =
+          typeof err === "object" && err !== null
+            ? (err as { statusCode?: unknown; status?: unknown; body?: unknown })
+            : {};
+        const statusCode = Number(record.statusCode ?? record.status ?? 0);
+
         if (statusCode === 404 || statusCode === 410) {
-          staleIds.push(sub.id);
+          staleIdSet.add(sub.id);
+        } else {
+          console.error("push_send_failed", {
+            subId: sub.id,
+            statusCode,
+            body: record.body,
+          });
         }
       }
     })
   );
 
+  const staleIds = Array.from(staleIdSet);
+  let deleteError: string | null = null;
+
   if (staleIds.length > 0) {
-    await supabase.from("push_subscriptions").delete().in("id", staleIds);
+    const { error: delErr } = await supabase
+      .from("push_subscriptions")
+      .delete()
+      .in("id", staleIds);
+
+    if (delErr) {
+      deleteError = delErr.message;
+      console.error("push_stale_delete_failed", {
+        staleIds,
+        error: delErr.message,
+      });
+    }
   }
 
   return NextResponse.json({
     ok: true,
     mode,
     sent,
-    cleaned: staleIds.length,
+    cleaned: deleteError ? 0 : staleIds.length,
+    ...(deleteError ? { deleteError } : {}),
     counts,
   });
 }
