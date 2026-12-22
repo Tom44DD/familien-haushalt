@@ -90,14 +90,18 @@ function mergeMembersPreservingBalances(
 function mergePreservingExtras(
   incoming: HouseholdState,
   fallback: HouseholdState,
-  preferLocalBalances = false
+  preferLocalBalances = false,
+  trustIncomingWishGoals = true
 ): HouseholdState {
   const cleaned = sanitizeHouseholdState(incoming) ?? incoming;
   const fallbackGoals = sanitizeWishGoals(fallback.wishGoals, fallback.wishGoal);
   const incomingGoals = sanitizeWishGoals(cleaned.wishGoals, cleaned.wishGoal);
 
-  const resolvedGoals =
-    incomingGoals.length >= fallbackGoals.length ? incomingGoals : fallbackGoals;
+  const resolvedGoals = trustIncomingWishGoals
+    ? incomingGoals
+    : incomingGoals.length >= fallbackGoals.length
+      ? incomingGoals
+      : fallbackGoals;
 
   const mergedMembers = mergeMembersPreservingBalances(
     cleaned.members ?? [],
@@ -155,7 +159,12 @@ export function useHouseholdSync(cloudEnabled: boolean) {
         const raw = window.localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw) as HouseholdState;
-          const merged = mergePreservingExtras(parsed, INITIAL_HOUSEHOLD_STATE, false);
+          const merged = mergePreservingExtras(
+            parsed,
+            INITIAL_HOUSEHOLD_STATE,
+            false,
+            false
+          );
           if (!cancelled) {
             stateRef.current = merged;
             setState(merged);
@@ -195,7 +204,8 @@ export function useHouseholdSync(cloudEnabled: boolean) {
       const merged = mergePreservingExtras(
         remote,
         stateRef.current,
-        preferLocalBalances
+        preferLocalBalances,
+        true
       );
       applyLocalState(merged);
       setSyncError("");
@@ -236,7 +246,8 @@ export function useHouseholdSync(cloudEnabled: boolean) {
         const merged = mergePreservingExtras(
           remote,
           stateRef.current,
-          preferLocalBalances
+          preferLocalBalances,
+          true
         );
         applyLocalState(merged);
         setSyncError("");
