@@ -99,6 +99,16 @@ export default function HomePage() {
     [state.wishGoals, state.wishGoal]
   );
 
+  const hiddenTemplateIds = useMemo(
+    () => state.hiddenTemplateIds ?? [],
+    [state.hiddenTemplateIds]
+  );
+
+  const deletedTemplateIds = useMemo(
+    () => state.deletedTemplateIds ?? [],
+    [state.deletedTemplateIds]
+  );
+
   const mappedSessionMemberId = useMemo(() => {
     if (!sessionKey) return null;
     return mapEmailToMemberId(auth.userEmail, members) ?? null;
@@ -405,9 +415,13 @@ export default function HomePage() {
         <ChoreTemplatesBar
           members={members}
           customTemplates={state.customTemplates ?? []}
+          hiddenTemplateIds={hiddenTemplateIds}
+          deletedTemplateIds={deletedTemplateIds}
           onApplyTemplate={actions.applyTemplate}
           onSaveCustomTemplate={actions.saveCustomTemplate}
           onDeleteCustomTemplate={actions.deleteCustomTemplate}
+          onDeleteTemplate={actions.deleteCatalogTemplate}
+          onHideTemplate={actions.hideTemplate}
         />
       )}
 

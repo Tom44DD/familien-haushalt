@@ -41,6 +41,11 @@ export interface TaskStreakConfig {
   lastApprovedDate?: string;
 }
 
+export interface StreakMilestoneReward {
+  rewardType: "screen_time_min" | "money_eur";
+  rewardAmount: number;
+}
+
 export interface StreakGoal {
   id: string;
   title: string;
@@ -50,6 +55,9 @@ export interface StreakGoal {
   rewardAmount: number;
   active: boolean;
   claimedAt?: string;
+  milestones?: number[];
+  claimedMilestones?: number[];
+  milestoneRewards?: Record<number, StreakMilestoneReward>;
 }
 
 export interface ChoreTask {
@@ -100,6 +108,8 @@ export interface HouseholdState {
   customTemplates?: ChoreTemplate[];
   customRewardCatalog?: RewardCatalogItem[];
   hiddenDefaultRewardIds?: string[];
+  hiddenTemplateIds?: string[];
+  deletedTemplateIds?: string[];
   wishGoals?: WishGoal[];
   wishGoal?: WishGoal | null;
   streakGoals?: StreakGoal[];

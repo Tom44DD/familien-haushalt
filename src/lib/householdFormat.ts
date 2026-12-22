@@ -121,13 +121,14 @@ function sanitizeStreakGoals(raw: unknown): StreakGoal[] {
         g.rewardType === "money_eur" ? "money_eur" : "screen_time_min";
       const targetDays = Math.max(1, Math.round(Number(g.targetDays) || 7));
       const rawAmount = Number(g.rewardAmount);
-      const rewardAmount = Number.isFinite(rawAmount) && rawAmount > 0
-        ? rewardType === "money_eur"
-          ? Number(rawAmount.toFixed(2))
-          : Math.round(rawAmount)
-        : rewardType === "money_eur"
-          ? 1
-          : 15;
+      const rewardAmount =
+        Number.isFinite(rawAmount) && rawAmount > 0
+          ? rewardType === "money_eur"
+            ? Number(rawAmount.toFixed(2))
+            : Math.round(rawAmount)
+          : rewardType === "money_eur"
+            ? 1
+            : 15;
 
       const milestones = sanitizeNumberArray(g.milestones);
       const claimedMilestones = sanitizeNumberArray(
@@ -159,10 +160,13 @@ function sanitizeStreakGoals(raw: unknown): StreakGoal[] {
         ...(milestoneRewards ? { milestoneRewards } : {}),
       };
     })
-    .filter((g): g is StreakGoalSanitized => g !== null) as StreakGoal[];
+    .filter((g): g is StreakGoalSanitized => g !== null);
 }
 
-function sanitizeCustomTemplates(raw: unknown): ChoreTemplate[] {
+function sanitizeCustomTemplates(
+  raw: unknown,
+  deletedIds?: Set<string>
+): ChoreTemplate[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
@@ -193,7 +197,7 @@ function sanitizeCustomTemplates(raw: unknown): ChoreTemplate[] {
         moneyEur: Number.isFinite(eur) ? Math.max(0, Number(eur.toFixed(2))) : 0,
       };
     })
-    .filter((t) => t.title.length > 0);
+    .filter((t) => t.title.length > 0 && !(deletedIds && deletedIds.has(t.id)));
 }
 
 export function sanitizeCustomRewardCatalog(raw: unknown): RewardCatalogItem[] {
@@ -306,6 +310,13 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
   const streakGoals = sanitizeStreakGoals(
     candidate.streakGoals ?? candidate.streak_goals
   );
+  const deletedTemplateIds = sanitizeStringArray(
+    candidate.deletedTemplateIds ?? candidate.deleted_template_ids
+  );
+  const deletedSet = new Set(deletedTemplateIds);
+  const hiddenTemplateIds = sanitizeStringArray(
+    candidate.hiddenTemplateIds ?? candidate.hidden_template_ids
+  ).filter((id) => !deletedSet.has(id));
 
   return {
     members: candidate.members.map((m) =>
@@ -316,11 +327,13 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
     tasks: candidate.tasks,
     redemptions: Array.isArray(candidate.redemptions) ? candidate.redemptions : [],
     activityLog: Array.isArray(candidate.activityLog) ? candidate.activityLog : [],
-    customTemplates: sanitizeCustomTemplates(candidate.customTemplates),
+    customTemplates: sanitizeCustomTemplates(candidate.customTemplates, deletedSet),
     customRewardCatalog: sanitizeCustomRewardCatalog(candidate.customRewardCatalog),
     hiddenDefaultRewardIds: sanitizeStringArray(
       candidate.hiddenDefaultRewardIds ?? candidate.hidden_default_reward_ids
     ),
+    hiddenTemplateIds,
+    deletedTemplateIds,
     wishGoals,
     wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
     streakGoals,

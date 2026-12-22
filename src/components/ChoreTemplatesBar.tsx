@@ -8,9 +8,13 @@ import type { Cadence, FamilyMember, RewardType } from "@/types/household";
 interface ChoreTemplatesBarProps {
   members: FamilyMember[];
   customTemplates?: ChoreTemplate[];
+  hiddenTemplateIds?: string[];
+  deletedTemplateIds?: string[];
   onApplyTemplate: (template: ChoreTemplate) => void;
   onSaveCustomTemplate?: (template: ChoreTemplate) => void;
   onDeleteCustomTemplate?: (templateId: string) => void;
+  onDeleteTemplate?: (templateId: string) => void;
+  onHideTemplate?: (templateId: string) => void;
   defaultExpanded?: boolean;
 }
 
@@ -90,9 +94,13 @@ function formatStreakBadge(template: ChoreTemplate): string | null {
 export function ChoreTemplatesBar({
   members,
   customTemplates = [],
+  hiddenTemplateIds = [],
+  deletedTemplateIds = [],
   onApplyTemplate,
   onSaveCustomTemplate,
   onDeleteCustomTemplate,
+  onDeleteTemplate,
+  onHideTemplate,
   defaultExpanded = false,
 }: ChoreTemplatesBarProps) {
   const [sectionOpen, setSectionOpen] = useState(true);
@@ -103,6 +111,7 @@ export function ChoreTemplatesBar({
     all: defaultExpanded,
   });
   const [editingTemplate, setEditingTemplate] = useState<ChoreTemplate | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const memberNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -118,13 +127,22 @@ export function ChoreTemplatesBar({
     [customTemplates]
   );
 
+  const excludedIdSet = useMemo(
+    () => new Set([...hiddenTemplateIds, ...deletedTemplateIds]),
+    [hiddenTemplateIds, deletedTemplateIds]
+  );
+
   const groups = useMemo<CategoryGroup[]>(() => {
     const mergedById = new Map<string, ChoreTemplate>();
     for (const tpl of CHORE_TEMPLATES) {
-      mergedById.set(tpl.id, tpl);
+      if (!excludedIdSet.has(tpl.id)) {
+        mergedById.set(tpl.id, tpl);
+      }
     }
     for (const tpl of customTemplates) {
-      mergedById.set(tpl.id, tpl);
+      if (!excludedIdSet.has(tpl.id)) {
+        mergedById.set(tpl.id, tpl);
+      }
     }
 
     const buckets: Record<CategoryGroupKey, ChoreTemplate[]> = {
@@ -152,7 +170,7 @@ export function ChoreTemplatesBar({
     ];
 
     return result.filter((g) => g.items.length > 0);
-  }, [customTemplates]);
+  }, [customTemplates, excludedIdSet]);
 
   function toggleGroup(key: CategoryGroupKey) {
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -208,6 +226,17 @@ export function ChoreTemplatesBar({
       },
     });
     setEditingTemplate(null);
+  }
+
+  function handleConfirmDelete(tpl: ChoreTemplate, isCustom: boolean) {
+    if (onDeleteTemplate) {
+      onDeleteTemplate(tpl.id);
+    } else if (isCustom && onDeleteCustomTemplate) {
+      onDeleteCustomTemplate(tpl.id);
+    } else if (onHideTemplate) {
+      onHideTemplate(tpl.id);
+    }
+    setConfirmDeleteId(null);
   }
 
   return (
@@ -270,8 +299,14 @@ export function ChoreTemplatesBar({
                   <div className="divide-y divide-slate-800/70 border-t border-slate-800/80">
                     {group.items.map((tpl) => {
                       const isCustom = customIdSet.has(tpl.id);
+                      const canRemove = Boolean(
+                        onDeleteTemplate ||
+                          (isCustom && onDeleteCustomTemplate) ||
+                          onHideTemplate
+                      );
                       const assigneeLabel = memberNameById.get(tpl.assigneeId) ?? tpl.assigneeId;
                       const streakBadge = formatStreakBadge(tpl);
+                      const isConfirmingDelete = confirmDeleteId === tpl.id;
 
                       return (
                         <div
@@ -327,15 +362,33 @@ export function ChoreTemplatesBar({
                               </button>
                             )}
 
-                            {isCustom && onDeleteCustomTemplate && (
-                              <button
-                                type="button"
-                                onClick={() => onDeleteCustomTemplate(tpl.id)}
-                                className="rounded border border-rose-500/40 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/15"
-                              >
-                                Löschen
-                              </button>
-                            )}
+                            {canRemove &&
+                              (isConfirmingDelete ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleConfirmDelete(tpl, isCustom)}
+                                    className="rounded bg-rose-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-rose-400"
+                                  >
+                                    Wirklich löschen
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="rounded border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                                  >
+                                    Abbrechen
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(tpl.id)}
+                                  className="rounded border border-rose-500/40 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/15"
+                                >
+                                  Löschen
+                                </button>
+                              ))}
                           </div>
                         </div>
                       );

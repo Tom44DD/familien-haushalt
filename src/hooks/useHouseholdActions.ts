@@ -38,8 +38,10 @@ import {
 import {
   applyApproveTask,
   applyCreateTask,
+  applyDeleteCatalogTemplate,
   applyDeleteCustomTemplate,
   applyDeleteTask,
+  applyHideTemplate,
   applyManualReset,
   applyMarkTaskCompleted,
   applyReopenTask,
@@ -402,6 +404,20 @@ export function useHouseholdActions({
     [actor, runParent]
   );
 
+  const deleteCatalogTemplate = useCallback(
+    (templateId: string) =>
+      runParent((prev, now) =>
+        applyDeleteCatalogTemplate(prev, actor, templateId, now)
+      ),
+    [actor, runParent]
+  );
+
+  const hideTemplate = useCallback(
+    (templateId: string) =>
+      runParent((prev, now) => applyHideTemplate(prev, actor, templateId, now)),
+    [actor, runParent]
+  );
+
   const updateTask = useCallback(
     (
       taskId: string,
@@ -568,6 +584,8 @@ export function useHouseholdActions({
     applyTemplate,
     saveCustomTemplate,
     deleteCustomTemplate,
+    deleteCatalogTemplate,
+    hideTemplate,
     updateTask,
     deleteTask,
     runManualReset,

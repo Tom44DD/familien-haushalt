@@ -1,43 +1,45 @@
 import type { CreateTaskInput } from "@/components/CreateTaskForm";
 import type { ChoreTemplate } from "@/data/choreTemplates";
+import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { appendActivityLog } from "@/lib/activityLog";
 import { applyDueChoreResets } from "@/lib/choreReset";
 import type {
   Cadence,
   ChoreTask,
-  FamilyMember,
   HouseholdState,
   RewardType,
   TaskStreakConfig,
 } from "@/types/household";
 import type { ActionActor } from "./redemptionActions";
 
-function computeMemberStreakDays(
-  tasks: ChoreTask[],
-  memberId: string,
-  fallbackCount: number
-): number {
-  const maxTaskStreak = tasks.reduce((max, t) => {
-    if (!t.streak?.enabled) return max;
-    if (t.assigneeId !== "any" && t.assigneeId !== memberId) return max;
-    return Math.max(max, t.streak.count ?? 0);
-  }, 0);
-  return Math.max(maxTaskStreak, fallbackCount);
+type CreateTaskInputWithArea = CreateTaskInput & {
+  area?: ChoreTemplate["area"] | string;
+  streak?: TaskStreakConfig;
+};
+
+function getTodayIsoDate(nowIso: string): string {
+  return nowIso.slice(0, 10);
 }
 
-function normalizeRewardForAssignee(
-  members: FamilyMember[],
-  assigneeId: string,
-  rewardType: RewardType,
-  screenTimeMin: number,
-  moneyEur: number
-): { rewardType: RewardType; screenTimeMin: number; moneyEur: number } {
-  const assignee =
-    assigneeId === "any" ? undefined : members.find((m) => m.id === assigneeId);
-  if (assignee?.role === "parent") {
-    return { rewardType: "screen_time_min", screenTimeMin: 0, moneyEur: 0 };
-  }
-  return { rewardType, screenTimeMin, moneyEur };
+function getYesterdayIsoDate(nowIso: string): string {
+  const date = new Date(nowIso);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
+function normalizeStreakConfig(
+  streak: TaskStreakConfig | undefined,
+  fallbackTargetDays = 7
+): TaskStreakConfig {
+  return {
+    enabled: Boolean(streak?.enabled),
+    count: Math.max(0, Math.round(Number(streak?.count) || 0)),
+    targetDays: Math.max(
+      1,
+      Math.round(Number(streak?.targetDays) || fallbackTargetDays)
+    ),
+    lastApprovedDate: streak?.lastApprovedDate,
+  };
 }
 
 export function applyMarkTaskCompleted(
@@ -46,8 +48,11 @@ export function applyMarkTaskCompleted(
   taskId: string,
   now: string
 ): HouseholdState {
-  const task = prev.tasks.find((t) => t.id === taskId);
-  if (!task) return prev;
+  const target = prev.tasks.find((t) => t.id === taskId);
+  if (!target) return prev;
+  if (target.status === "pending_approval" || target.status === "approved") {
+    return prev;
+  }
 
   return {
     ...prev,
@@ -65,7 +70,7 @@ export function applyMarkTaskCompleted(
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: `Aufgabe „${task.title}“ als erledigt gemeldet.`,
+      message: `${actor.name} hat „${target.title}“ als erledigt markiert.`,
       timestamp: now,
     }),
   };
@@ -77,37 +82,42 @@ export function applyApproveTask(
   taskId: string,
   now: string
 ): HouseholdState {
-  const task = prev.tasks.find((t) => t.id === taskId);
-  if (!task || task.status === "approved") return prev;
+  const target = prev.tasks.find((t) => t.id === taskId);
+  if (!target || target.status === "approved") return prev;
 
-  const todayKey = now.slice(0, 10);
-  const childMember = prev.members.find((m) => m.role === "child");
+  const beneficiaryId =
+    target.completedById && target.completedById !== "any"
+      ? target.completedById
+      : target.assigneeId;
 
-  const candidateId =
-    task.completedById ??
-    (task.assigneeId && task.assigneeId !== "any"
-      ? task.assigneeId
-      : childMember?.id);
+  const beneficiary = prev.members.find((m) => m.id === beneficiaryId);
+  const isChildBeneficiary = beneficiary?.role === "child";
 
-  const rawBeneficiary = prev.members.find((m) => m.id === candidateId);
-  const rewardRecipient =
-    rawBeneficiary?.role === "child" ? rawBeneficiary : null;
+  const today = getTodayIsoDate(now);
+  const yesterday = getYesterdayIsoDate(now);
 
-  const streakCounted =
-    Boolean(task.streak?.enabled) && task.streak?.lastApprovedDate !== todayKey;
+  const prevStreak = target.streak?.enabled
+    ? normalizeStreakConfig(target.streak)
+    : undefined;
 
-  const nextStreak: TaskStreakConfig | undefined = task.streak?.enabled
-    ? {
-        ...task.streak,
-        count:
-          rewardRecipient && streakCounted
-            ? (task.streak.count ?? 0) + 1
-            : task.streak.count ?? 0,
-        lastApprovedDate: rewardRecipient
-          ? todayKey
-          : task.streak.lastApprovedDate,
-      }
-    : task.streak;
+  let nextStreak = prevStreak;
+  if (prevStreak) {
+    if (prevStreak.lastApprovedDate === today) {
+      nextStreak = prevStreak;
+    } else if (prevStreak.lastApprovedDate === yesterday) {
+      nextStreak = {
+        ...prevStreak,
+        count: prevStreak.count + 1,
+        lastApprovedDate: today,
+      };
+    } else {
+      nextStreak = {
+        ...prevStreak,
+        count: 1,
+        lastApprovedDate: today,
+      };
+    }
+  }
 
   const nextTasks = prev.tasks.map((t) =>
     t.id === taskId
@@ -121,51 +131,42 @@ export function applyApproveTask(
       : t
   );
 
-  const addMin =
-    task.rewardType === "screen_time_min" || task.rewardType === "both"
-      ? Number(task.screenTimeMin) || 0
-      : 0;
-  const addEur =
-    task.rewardType === "money_eur" || task.rewardType === "both"
-      ? Number(task.moneyEur) || 0
-      : 0;
+  const nextMembers = isChildBeneficiary
+    ? prev.members.map((m) => {
+        if (m.id !== beneficiary.id) return m;
+        const addMin =
+          target.rewardType === "screen_time_min" || target.rewardType === "both"
+            ? target.screenTimeMin
+            : 0;
+        const addEur =
+          target.rewardType === "money_eur" || target.rewardType === "both"
+            ? target.moneyEur
+            : 0;
+        const nextStreakDays =
+          nextStreak && nextStreak.lastApprovedDate !== prevStreak?.lastApprovedDate
+            ? nextStreak.count
+            : m.streakDays + (prevStreak ? 0 : 1);
+
+        return {
+          ...m,
+          screenTimeBalanceMin: m.screenTimeBalanceMin + addMin,
+          moneyBalanceEur: Number((m.moneyBalanceEur + addEur).toFixed(2)),
+          streakDays: Math.max(m.streakDays, nextStreakDays),
+        };
+      })
+    : prev.members;
 
   return {
     ...prev,
-    members: prev.members.map((m) => {
-      if (m.role === "parent") {
-        return {
-          ...m,
-          screenTimeBalanceMin: 0,
-          moneyBalanceEur: 0,
-          streakDays: 0,
-        };
-      }
-      if (!rewardRecipient || m.id !== rewardRecipient.id) return m;
-
-      const nextMemberStreak = computeMemberStreakDays(
-        nextTasks,
-        m.id,
-        streakCounted ? m.streakDays + 1 : m.streakDays
-      );
-
-      return {
-        ...m,
-        screenTimeBalanceMin: (Number(m.screenTimeBalanceMin) || 0) + addMin,
-        moneyBalanceEur: Number(
-          ((Number(m.moneyBalanceEur) || 0) + addEur).toFixed(2)
-        ),
-        streakDays: nextMemberStreak,
-      };
-    }),
     tasks: nextTasks,
+    members: nextMembers,
     activityLog: appendActivityLog(prev.activityLog, {
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: rewardRecipient
-        ? `Aufgabe „${task.title}“ freigegeben (+${addMin} Min., +${addEur.toFixed(2).replace(".", ",")} € an ${rewardRecipient.name}).`
-        : `Aufgabe „${task.title}“ als erledigt freigegeben (ohne Guthaben).`,
+      message: `Aufgabe „${target.title}“ freigegeben${
+        isChildBeneficiary ? ` (Gutschrift an ${beneficiary.name})` : ""
+      }.`,
       timestamp: now,
     }),
   };
@@ -177,8 +178,8 @@ export function applyReopenTask(
   taskId: string,
   now: string
 ): HouseholdState {
-  const task = prev.tasks.find((t) => t.id === taskId);
-  if (!task) return prev;
+  const target = prev.tasks.find((t) => t.id === taskId);
+  if (!target) return prev;
 
   return {
     ...prev,
@@ -197,7 +198,7 @@ export function applyReopenTask(
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: `Aufgabe „${task.title}“ neu geöffnet.`,
+      message: `Aufgabe „${target.title}“ wieder geöffnet.`,
       timestamp: now,
     }),
   };
@@ -206,68 +207,67 @@ export function applyReopenTask(
 export function applyCreateTask(
   prev: HouseholdState,
   actor: ActionActor,
-  input: CreateTaskInput & { streak?: TaskStreakConfig },
+  input: CreateTaskInputWithArea,
   resolveTemplateArea: (inputArea?: string) => ChoreTemplate["area"],
   now: string
 ): HouseholdState {
-  const normalized = normalizeRewardForAssignee(
-    prev.members,
-    input.assigneeId,
-    input.rewardType,
-    input.screenTimeMin,
-    input.moneyEur
-  );
+  const isParentAssignee =
+    input.assigneeId === "tom" || input.assigneeId === "romina";
+  const screenTimeMin = isParentAssignee
+    ? 0
+    : Math.max(0, Math.round(Number(input.screenTimeMin) || 0));
+  const moneyEur = isParentAssignee
+    ? 0
+    : Number(Math.max(0, Number(input.moneyEur) || 0).toFixed(2));
+  const rewardType: RewardType = isParentAssignee
+    ? "screen_time_min"
+    : input.rewardType;
 
-  const newTask: ChoreTask = {
-    id: `t-${Date.now()}`,
-    title: input.title,
-    description: input.description,
+  const newTask: ChoreTask & { streak?: TaskStreakConfig } = {
+    id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: input.title.trim(),
+    description: input.description.trim(),
     cadence: input.cadence,
     assigneeId: input.assigneeId,
-    rewardType: normalized.rewardType,
-    screenTimeMin: normalized.screenTimeMin,
-    moneyEur: normalized.moneyEur,
+    rewardType,
+    screenTimeMin,
+    moneyEur,
     status: "open",
     updatedAt: now,
     ...(input.streak?.enabled
-      ? {
-          streak: {
-            enabled: true,
-            count: Math.max(0, Math.round(input.streak.count ?? 0)),
-            targetDays: Math.max(1, Math.round(input.streak.targetDays ?? 7)),
-            lastApprovedDate: input.streak.lastApprovedDate,
-          },
-        }
+      ? { streak: normalizeStreakConfig(input.streak) }
       : {}),
   };
 
-  const nextTemplate: ChoreTemplate | null = input.saveAsTemplate
-    ? {
-        id: `tpl-${Date.now()}`,
-        title: input.title,
-        description: input.description,
-        area: resolveTemplateArea(input.templateArea),
-        cadence: input.cadence,
-        assigneeId: input.assigneeId,
-        rewardType: normalized.rewardType,
-        screenTimeMin: normalized.screenTimeMin,
-        moneyEur: normalized.moneyEur,
-      }
-    : null;
+  const nextCustomTemplates = input.saveAsTemplate
+    ? [
+        {
+          id: `tpl-custom-${Date.now()}`,
+          title: newTask.title,
+          description: newTask.description,
+          area: resolveTemplateArea(input.area),
+          cadence: newTask.cadence,
+          assigneeId: newTask.assigneeId,
+          rewardType: newTask.rewardType,
+          screenTimeMin: newTask.screenTimeMin,
+          moneyEur: newTask.moneyEur,
+          ...(input.streak?.enabled
+            ? { streak: normalizeStreakConfig(input.streak) }
+            : {}),
+        },
+        ...(prev.customTemplates ?? []),
+      ]
+    : prev.customTemplates;
 
   return {
     ...prev,
     tasks: [newTask, ...prev.tasks],
-    customTemplates: nextTemplate
-      ? [nextTemplate, ...(prev.customTemplates ?? [])]
-      : prev.customTemplates ?? [],
+    customTemplates: nextCustomTemplates,
     activityLog: appendActivityLog(prev.activityLog, {
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: nextTemplate
-        ? `Aufgabe „${newTask.title}“ angelegt und als Vorlage gespeichert.`
-        : `Aufgabe „${newTask.title}“ angelegt.`,
+      message: `Neue Aufgabe „${newTask.title}“ erstellt.`,
       timestamp: now,
     }),
   };
@@ -279,37 +279,31 @@ export function applySaveCustomTemplate(
   template: ChoreTemplate,
   now: string
 ): HouseholdState {
-  const normalizedReward = normalizeRewardForAssignee(
-    prev.members,
-    template.assigneeId,
-    template.rewardType,
-    template.screenTimeMin,
-    template.moneyEur
-  );
-
-  const normalizedTemplate: ChoreTemplate = {
-    ...template,
-    ...normalizedReward,
-  };
-
   const existing = prev.customTemplates ?? [];
-  const exists = existing.some((t) => t.id === normalizedTemplate.id);
+  const exists = existing.some((t) => t.id === template.id);
   const nextTemplates = exists
-    ? existing.map((t) =>
-        t.id === normalizedTemplate.id ? normalizedTemplate : t
-      )
-    : [normalizedTemplate, ...existing];
+    ? existing.map((t) => (t.id === template.id ? template : t))
+    : [template, ...existing];
+
+  const nextHidden = (prev.hiddenTemplateIds ?? []).filter(
+    (id) => id !== template.id
+  );
+  const nextDeleted = (prev.deletedTemplateIds ?? []).filter(
+    (id) => id !== template.id
+  );
 
   return {
     ...prev,
     customTemplates: nextTemplates,
+    hiddenTemplateIds: nextHidden,
+    deletedTemplateIds: nextDeleted,
     activityLog: appendActivityLog(prev.activityLog, {
       actorId: actor.id,
       actorName: actor.name,
-      category: "task",
+      category: "system",
       message: exists
-        ? `Vorlage „${normalizedTemplate.title}“ aktualisiert.`
-        : `Eigene Vorlage „${normalizedTemplate.title}“ gespeichert.`,
+        ? `Vorlage „${template.title}“ aktualisiert.`
+        : `Eigene Vorlage „${template.title}“ gespeichert.`,
       timestamp: now,
     }),
   };
@@ -321,21 +315,63 @@ export function applyDeleteCustomTemplate(
   templateId: string,
   now: string
 ): HouseholdState {
-  const target = (prev.customTemplates ?? []).find((t) => t.id === templateId);
+  const existing = prev.customTemplates ?? [];
+  const target = existing.find((t) => t.id === templateId);
 
   return {
     ...prev,
-    customTemplates: (prev.customTemplates ?? []).filter(
-      (t) => t.id !== templateId
+    customTemplates: existing.filter((t) => t.id !== templateId),
+    hiddenTemplateIds: (prev.hiddenTemplateIds ?? []).filter(
+      (id) => id !== templateId
+    ),
+    deletedTemplateIds: Array.from(
+      new Set([...(prev.deletedTemplateIds ?? []), templateId])
     ),
     activityLog: appendActivityLog(prev.activityLog, {
       actorId: actor.id,
       actorName: actor.name,
-      category: "task",
-      message: `Eigene Vorlage „${target?.title ?? templateId}“ entfernt.`,
+      category: "system",
+      message: `Vorlage „${target?.title ?? templateId}“ gelöscht.`,
       timestamp: now,
     }),
   };
+}
+
+export function applyDeleteCatalogTemplate(
+  prev: HouseholdState,
+  actor: ActionActor,
+  templateId: string,
+  now: string
+): HouseholdState {
+  const existingCustom = prev.customTemplates ?? [];
+  const target = existingCustom.find((t) => t.id === templateId);
+
+  return {
+    ...prev,
+    customTemplates: existingCustom.filter((t) => t.id !== templateId),
+    hiddenTemplateIds: (prev.hiddenTemplateIds ?? []).filter(
+      (id) => id !== templateId
+    ),
+    deletedTemplateIds: Array.from(
+      new Set([...(prev.deletedTemplateIds ?? []), templateId])
+    ),
+    activityLog: appendActivityLog(prev.activityLog, {
+      actorId: actor.id,
+      actorName: actor.name,
+      category: "system",
+      message: `Katalog-Vorlage „${target?.title ?? templateId}“ dauerhaft gelöscht.`,
+      timestamp: now,
+    }),
+  };
+}
+
+export function applyHideTemplate(
+  prev: HouseholdState,
+  actor: ActionActor,
+  templateId: string,
+  now: string
+): HouseholdState {
+  return applyDeleteCatalogTemplate(prev, actor, templateId, now);
 }
 
 export function applyUpdateTask(
@@ -354,25 +390,50 @@ export function applyUpdateTask(
   },
   now: string
 ): HouseholdState {
-  const normalizedReward = normalizeRewardForAssignee(
-    prev.members,
-    patch.assigneeId,
-    patch.rewardType,
-    patch.screenTimeMin,
-    patch.moneyEur
-  );
-  const normalizedPatch = { ...patch, ...normalizedReward };
+  const isParentAssignee =
+    patch.assigneeId === "tom" || patch.assigneeId === "romina";
+  const screenTimeMin = isParentAssignee
+    ? 0
+    : Math.max(0, Math.round(Number(patch.screenTimeMin) || 0));
+  const moneyEur = isParentAssignee
+    ? 0
+    : Number(Math.max(0, Number(patch.moneyEur) || 0).toFixed(2));
+  const rewardType: RewardType = isParentAssignee
+    ? "screen_time_min"
+    : patch.rewardType;
 
   return {
     ...prev,
-    tasks: prev.tasks.map((t) =>
-      t.id === taskId ? { ...t, ...normalizedPatch, updatedAt: now } : t
-    ),
+    tasks: prev.tasks.map((t) => {
+      if (t.id !== taskId) return t;
+      return {
+        ...t,
+        title: patch.title.trim(),
+        description: patch.description.trim(),
+        cadence: patch.cadence,
+        assigneeId: patch.assigneeId,
+        rewardType,
+        screenTimeMin,
+        moneyEur,
+        updatedAt: now,
+        ...(patch.streak !== undefined
+          ? {
+              streak: patch.streak.enabled
+                ? normalizeStreakConfig(patch.streak)
+                : {
+                    enabled: false,
+                    count: 0,
+                    targetDays: patch.streak.targetDays || 7,
+                  },
+            }
+          : {}),
+      };
+    }),
     activityLog: appendActivityLog(prev.activityLog, {
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: `Aufgabe „${normalizedPatch.title}“ bearbeitet.`,
+      message: `Aufgabe „${patch.title.trim()}“ bearbeitet.`,
       timestamp: now,
     }),
   };
@@ -384,7 +445,7 @@ export function applyDeleteTask(
   taskId: string,
   now: string
 ): HouseholdState {
-  const task = prev.tasks.find((t) => t.id === taskId);
+  const target = prev.tasks.find((t) => t.id === taskId);
 
   return {
     ...prev,
@@ -393,7 +454,7 @@ export function applyDeleteTask(
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: `Aufgabe „${task?.title ?? taskId}“ gelöscht.`,
+      message: `Aufgabe „${target?.title ?? taskId}“ gelöscht.`,
       timestamp: now,
     }),
   };
@@ -404,22 +465,37 @@ export function applyManualReset(
   actor: ActionActor,
   onResetNotice: (message: string | null) => void
 ): HouseholdState {
-  const { tasks: nextTasks, resetCount } = applyDueChoreResets(prev.tasks);
-  onResetNotice(
-    resetCount > 0
-      ? `${resetCount} wiederkehrende Aufgabe(n) zurückgesetzt.`
-      : "Keine fälligen Resets vorhanden."
-  );
-  if (resetCount === 0) return prev;
+  const { tasks, resetCount } = applyDueChoreResets(prev.tasks);
+  if (resetCount === 0) {
+    onResetNotice("Keine fälligen wiederkehrenden Resets gefunden.");
+    return prev;
+  }
 
+  onResetNotice(
+    `${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
+  );
   return {
     ...prev,
-    tasks: nextTasks,
+    tasks,
     activityLog: appendActivityLog(prev.activityLog, {
       actorId: actor.id,
       actorName: actor.name,
       category: "system",
-      message: `Manueller Reset: ${resetCount} Aufgabe(n) zurückgesetzt.`,
+      message: `${resetCount} wiederkehrende Aufgabe(n) manuell zurückgesetzt.`,
     }),
+  };
+}
+
+export function createSeedResetState(): HouseholdState {
+  return {
+    ...INITIAL_HOUSEHOLD_STATE,
+    customTemplates: [],
+    customRewardCatalog: [],
+    hiddenDefaultRewardIds: [],
+    hiddenTemplateIds: [],
+    deletedTemplateIds: [],
+    wishGoals: [],
+    wishGoal: null,
+    streakGoals: [],
   };
 }
