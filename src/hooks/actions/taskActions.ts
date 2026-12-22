@@ -131,7 +131,8 @@ export function applyApproveTask(
   const today = getBerlinDateKeyFromIso(now);
   const yesterday = addDaysToDateKey(today, -1);
 
-  const prevStreak = target.streak?.enabled
+  const hasStreakConfig = Boolean(target.streak?.enabled);
+  const prevStreak = hasStreakConfig
     ? normalizeStreakConfig(target.streak)
     : undefined;
 
@@ -177,24 +178,36 @@ export function applyApproveTask(
           target.rewardType === "money_eur" || target.rewardType === "both"
             ? target.moneyEur
             : 0;
-        const nextStreakDays =
-          nextStreak && nextStreak.lastApprovedDate !== prevStreak?.lastApprovedDate
-            ? nextStreak.count
-            : m.streakDays + (prevStreak ? 0 : 1);
+        const nextStreakDays = nextStreak
+          ? Math.max(m.streakDays, nextStreak.count)
+          : m.streakDays + 1;
 
         return {
           ...m,
           screenTimeBalanceMin: m.screenTimeBalanceMin + addMin,
           moneyBalanceEur: Number((m.moneyBalanceEur + addEur).toFixed(2)),
-          streakDays: Math.max(m.streakDays, nextStreakDays),
+          streakDays: nextStreakDays,
         };
       })
     : prev.members;
+
+  const nextStreakGoals = (prev.streakGoals ?? []).map((goal) => {
+    if (!nextStreak) return goal;
+    const matchesTask =
+      (goal.taskId && goal.taskId === taskId) ||
+      goal.title.trim().toLowerCase() === target.title.trim().toLowerCase();
+    if (!matchesTask) return goal;
+    return {
+      ...goal,
+      taskId: goal.taskId ?? taskId,
+    };
+  });
 
   return {
     ...prev,
     tasks: nextTasks,
     members: nextMembers,
+    streakGoals: nextStreakGoals,
     activityLog: appendActivityLog(prev.activityLog, {
       actorId: actor.id,
       actorName: actor.name,

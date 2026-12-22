@@ -15,11 +15,39 @@ interface MemberCardsProps {
 
 const CADENCE_ORDER: Cadence[] = ["daily", "weekly", "monthly", "once"];
 
-const CADENCE_LABELS: Record<Cadence, string> = {
-  daily: "Täglich",
-  weekly: "Wöchentlich",
-  monthly: "Monatlich",
-  once: "Einmalig",
+const CADENCE_META: Record<
+  Cadence,
+  {
+    adultLabel: string;
+    childLabel: string;
+    childHint: string;
+    badgeClass: string;
+  }
+> = {
+  daily: {
+    adultLabel: "Täglich",
+    childLabel: "Heute dran",
+    childHint: "muss heute fertig werden",
+    badgeClass: "text-emerald-300",
+  },
+  weekly: {
+    adultLabel: "Wöchentlich",
+    childLabel: "Diese Woche",
+    childHint: "Zeit bis Ende der Woche",
+    badgeClass: "text-sky-300",
+  },
+  monthly: {
+    adultLabel: "Monatlich",
+    childLabel: "Diesen Monat",
+    childHint: "große Mission im Monat",
+    badgeClass: "text-amber-300",
+  },
+  once: {
+    adultLabel: "Einmalig",
+    childLabel: "Einmalig / Extra",
+    childHint: "nur dieses eine Mal",
+    badgeClass: "text-purple-300",
+  },
 };
 
 const STATUS_LABEL: Record<
@@ -68,6 +96,7 @@ export function MemberCards({
   return (
     <section className="grid gap-4 sm:grid-cols-3">
       {members.map((m) => {
+        const isChildCard = m.role === "child";
         const memberTasks = tasks
           .filter((t) => t.assigneeId === m.id)
           .sort((a, b) => {
@@ -82,11 +111,16 @@ export function MemberCards({
             return a.title.localeCompare(b.title, "de", { sensitivity: "base" });
           });
 
-        const groupedMemberTasks = CADENCE_ORDER.map((cadence) => ({
-          cadence,
-          label: CADENCE_LABELS[cadence],
-          items: memberTasks.filter((t) => t.cadence === cadence),
-        })).filter((group) => group.items.length > 0);
+        const groupedMemberTasks = CADENCE_ORDER.map((cadence) => {
+          const meta = CADENCE_META[cadence];
+          return {
+            cadence,
+            label: isChildCard ? meta.childLabel : meta.adultLabel,
+            hint: isChildCard ? meta.childHint : undefined,
+            labelClass: isChildCard ? meta.badgeClass : "text-slate-400",
+            items: memberTasks.filter((t) => t.cadence === cadence),
+          };
+        }).filter((group) => group.items.length > 0);
 
         const isActiveCard = activeUserId === m.id;
 
@@ -109,7 +143,7 @@ export function MemberCards({
                 </span>
               </div>
 
-              {m.role === "child" ? (
+              {isChildCard ? (
                 <div className="mt-3 space-y-1 text-sm">
                   <p className="font-medium text-emerald-400">
                     Spielzeit-Konto: {m.screenTimeBalanceMin} Min.
@@ -129,20 +163,26 @@ export function MemberCards({
               <div className="mt-4 border-t border-slate-800/80 pt-3">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-xs font-medium text-slate-300">
-                    Aufgaben ({memberTasks.length})
+                    {isChildCard
+                      ? `Deine Aufgaben (${memberTasks.length})`
+                      : `Aufgaben (${memberTasks.length})`}
                   </span>
                 </div>
 
                 {memberTasks.length === 0 ? (
                   <p className="text-xs text-slate-500">
-                    Keine zugewiesenen Aufgaben.
+                    {isChildCard
+                      ? "Gerade nichts offen – super gemacht!"
+                      : "Keine zugewiesenen Aufgaben."}
                   </p>
                 ) : (
                   <div className="space-y-3">
                     {groupedMemberTasks.map((group) => (
                       <div key={group.cadence} className="space-y-1.5">
                         <div className="flex items-center gap-2">
-                          <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                          <span
+                            className={`text-[10px] font-semibold tracking-wider uppercase ${group.labelClass}`}
+                          >
                             {group.label}
                           </span>
                           <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-slate-400">
@@ -150,6 +190,11 @@ export function MemberCards({
                           </span>
                           <div className="h-px flex-1 bg-slate-800/90" />
                         </div>
+                        {group.hint && (
+                          <p className="text-[10px] text-slate-500">
+                            {group.hint}
+                          </p>
+                        )}
 
                         <ul className="space-y-2">
                           {group.items.map((task) => {
@@ -177,7 +222,7 @@ export function MemberCards({
                                       onClick={() => onMarkCompleted(task.id)}
                                       className="rounded bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
                                     >
-                                      Erledigt
+                                      {isChildCard ? "Geschafft!" : "Erledigt"}
                                     </button>
                                   )}
 

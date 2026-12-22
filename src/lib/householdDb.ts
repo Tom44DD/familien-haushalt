@@ -36,6 +36,8 @@ export interface LinkedMemberSession {
 }
 
 type StreakGoalWithPause = StreakGoal & {
+  currentCount?: number;
+  streakDays?: number;
   paused?: boolean;
   pauseReason?: string;
   pausedAt?: string;
@@ -72,6 +74,8 @@ function mergeStreakGoalPauseFields(
 
     return {
       ...goal,
+      currentCount: g.currentCount ?? raw.currentCount,
+      streakDays: g.streakDays ?? raw.streakDays,
       paused: g.paused ?? raw.paused,
       pauseReason: g.pauseReason ?? raw.pauseReason,
       pausedAt: g.pausedAt ?? raw.pausedAt,
@@ -258,7 +262,7 @@ export async function fetchHouseholdStateFromSupabase(
     supabase
       .from("chore_tasks")
       .select(
-        "id, title, description, cadence, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order"
+        "id, title, description, cadence, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order, streak"
       )
       .order("sort_order", { ascending: true }),
     supabase
@@ -476,6 +480,7 @@ export async function saveHouseholdStateToSupabase(
     approved_by_id: t.approvedById ?? null,
     updated_at: t.updatedAt,
     sort_order: index,
+    ...(t.streak ? { streak: t.streak } : {}),
   }));
 
   const scopedRedemptions = isChildSession

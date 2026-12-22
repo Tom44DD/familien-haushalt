@@ -57,6 +57,8 @@ export interface StreakGoal {
   title: string;
   targetDays: number;
   taskId?: string;
+  currentCount?: number;
+  streakDays?: number;
   rewardType: "money_eur" | "screen_time_min";
   rewardAmount: number;
   active: boolean;

@@ -18,6 +18,8 @@ export interface StreakMilestoneReward {
 }
 
 export type StreakGoalWithMilestones = StreakGoal & {
+  currentCount?: number;
+  streakDays?: number;
   milestones?: number[];
   claimedMilestones?: number[];
   milestoneRewards?: Record<number, StreakMilestoneReward>;
@@ -216,6 +218,8 @@ export function applySaveStreakGoal(
   actor: ActionActor,
   goal: Omit<StreakGoal, "id"> & {
     id?: string;
+    currentCount?: number;
+    streakDays?: number;
     milestones?: number[];
     claimedMilestones?: number[];
     milestoneRewards?: Record<number, StreakMilestoneReward>;
@@ -267,11 +271,21 @@ export function applySaveStreakGoal(
     ? goal.pausedUntil?.trim() || undefined
     : undefined;
 
+  const preservedCount =
+    typeof goal.currentCount === "number"
+      ? Math.max(0, Math.round(goal.currentCount))
+      : typeof goal.streakDays === "number"
+        ? Math.max(0, Math.round(goal.streakDays))
+        : prevGoal?.currentCount ?? prevGoal?.streakDays;
+
   const nextGoal: StreakGoalWithMilestones = {
     id: goalId,
     title: goal.title.trim(),
     targetDays,
     taskId: goal.taskId || undefined,
+    ...(typeof preservedCount === "number"
+      ? { currentCount: preservedCount, streakDays: preservedCount }
+      : {}),
     rewardType: baseType,
     rewardAmount,
     active: goal.active ?? true,
@@ -347,7 +361,9 @@ export function applyClaimStreakGoalBonus(
   now: string,
   options?: { resetCycle?: boolean }
 ): HouseholdState {
-  const goal = (prev.streakGoals ?? []).find((g) => g.id === goalId);
+  const goal = (prev.streakGoals ?? []).find(
+    (g) => g.id === goalId
+  ) as StreakGoalWithMilestones | undefined;
   if (!goal || goal.claimedAt) return prev;
 
   const child = prev.members.find((m) => m.role === "child");
@@ -358,7 +374,7 @@ export function applyClaimStreakGoalBonus(
     : undefined;
   const currentCount = linkedTask?.streak?.enabled
     ? linkedTask.streak.count
-    : child.streakDays;
+    : (goal.currentCount ?? goal.streakDays ?? child.streakDays);
 
   if (currentCount < goal.targetDays) return prev;
 
@@ -398,6 +414,8 @@ export function applyClaimStreakGoalBonus(
       g.id === goalId
         ? ({
             ...g,
+            currentCount: resetCycle ? 0 : (g as StreakGoalWithMilestones).currentCount,
+            streakDays: resetCycle ? 0 : (g as StreakGoalWithMilestones).streakDays,
             claimedAt: resetCycle ? undefined : now,
             claimedMilestones: resetCycle
               ? []
@@ -445,7 +463,7 @@ export function applyClaimStreakMilestoneBonus(
     : undefined;
   const currentCount = linkedTask?.streak?.enabled
     ? linkedTask.streak.count
-    : child.streakDays;
+    : (goal.currentCount ?? goal.streakDays ?? child.streakDays);
 
   if (currentCount < milestoneDays) return prev;
 
@@ -501,6 +519,8 @@ export function applyClaimStreakMilestoneBonus(
       if (cycleComplete) {
         return {
           ...g,
+          currentCount: 0,
+          streakDays: 0,
           claimedAt: undefined,
           claimedMilestones: [],
         };

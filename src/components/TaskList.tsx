@@ -22,12 +22,38 @@ type TaskWithOpenMeta = ChoreTask & {
   assigneeIds?: string[] | null;
 };
 
-const CADENCE_LABELS: Record<Cadence | "all", string> = {
-  all: "Alle",
-  once: "Einmalig",
-  daily: "Täglich",
-  weekly: "Wöchentlich",
-  monthly: "Monatlich",
+const CADENCE_META: Record<
+  Cadence | "all",
+  {
+    label: string;
+    hint?: string;
+    badgeClass: string;
+  }
+> = {
+  all: {
+    label: "Alles",
+    badgeClass: "text-slate-200",
+  },
+  daily: {
+    label: "Heute dran",
+    hint: "muss heute fertig werden",
+    badgeClass: "text-emerald-300",
+  },
+  weekly: {
+    label: "Diese Woche",
+    hint: "Zeit bis Ende der Woche",
+    badgeClass: "text-sky-300",
+  },
+  monthly: {
+    label: "Diesen Monat",
+    hint: "große Mission für den Monat",
+    badgeClass: "text-amber-300",
+  },
+  once: {
+    label: "Einmalig / Extra",
+    hint: "nur dieses eine Mal",
+    badgeClass: "text-purple-300",
+  },
 };
 
 const CADENCE_ORDER: Cadence[] = ["daily", "weekly", "monthly", "once"];
@@ -220,11 +246,16 @@ export function TaskList({
   const groupedTasks = useMemo(() => {
     const order = filterCadence === "all" ? CADENCE_ORDER : [filterCadence];
     return order
-      .map((cadence) => ({
-        cadence,
-        label: CADENCE_LABELS[cadence],
-        items: sortedTasks.filter((t) => t.cadence === cadence),
-      }))
+      .map((cadence) => {
+        const meta = CADENCE_META[cadence];
+        return {
+          cadence,
+          label: meta.label,
+          hint: meta.hint,
+          badgeClass: meta.badgeClass,
+          items: sortedTasks.filter((t) => t.cadence === cadence),
+        };
+      })
       .filter((group) => group.items.length > 0);
   }, [sortedTasks, filterCadence]);
 
@@ -234,6 +265,7 @@ export function TaskList({
     const assignee = findMember(task.assigneeId);
     const isParentAssignee = assignee?.role === "parent";
     const openForAll = isOpenForAll(task);
+    const cadenceMeta = CADENCE_META[task.cadence];
 
     const rewardText: string[] = [];
     if (!isParentAssignee) {
@@ -283,7 +315,7 @@ export function TaskList({
             <p className="text-xs text-slate-400">{task.description}</p>
           )}
           <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
-            <span>{CADENCE_LABELS[task.cadence]}</span>
+            <span className={cadenceMeta.badgeClass}>{cadenceMeta.label}</span>
             <span>Zuweisung: {memberName(task)}</span>
             {isParentAssignee ? (
               <span className="text-slate-400">Ohne Guthaben</span>
@@ -310,7 +342,7 @@ export function TaskList({
               onClick={() => onMarkCompleted(task.id)}
               className="rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
             >
-              Erledigt melden
+              {isParent ? "Erledigt melden" : "Geschafft!"}
             </button>
           )}
 
@@ -351,7 +383,9 @@ export function TaskList({
   return (
     <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-slate-100">Aufgaben</h2>
+        <h2 className="text-sm font-semibold text-slate-100">
+          {isParent ? "Aufgaben" : "Gemeinsame Aufgaben"}
+        </h2>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap gap-1.5">
             {(["all", "daily", "weekly", "monthly", "once"] as const).map(
@@ -366,7 +400,7 @@ export function TaskList({
                       : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                   }`}
                 >
-                  {CADENCE_LABELS[cadence]}
+                  {CADENCE_META[cadence].label}
                 </button>
               )
             )}
@@ -395,7 +429,9 @@ export function TaskList({
           {groupedTasks.map((group) => (
             <div key={group.cadence} className="space-y-2.5">
               <div className="flex items-center gap-3 pt-1">
-                <span className="text-xs font-semibold tracking-wider text-slate-300 uppercase">
+                <span
+                  className={`text-xs font-semibold tracking-wider uppercase ${group.badgeClass}`}
+                >
                   {group.label}
                 </span>
                 <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
@@ -403,6 +439,9 @@ export function TaskList({
                 </span>
                 <div className="h-px flex-1 bg-slate-800" />
               </div>
+              {!isParent && group.hint && (
+                <p className="text-[11px] text-slate-500">{group.hint}</p>
+              )}
 
               <ul className="space-y-2.5">{group.items.map(renderTaskRow)}</ul>
             </div>

@@ -9,7 +9,12 @@ import {
 } from "@/lib/householdDb";
 import { sanitizeHouseholdState, sanitizeWishGoals } from "@/lib/householdFormat";
 import { getSupabaseClient } from "@/lib/supabase";
-import { FamilyMember, HouseholdState, StreakGoal } from "@/types/household";
+import {
+  ChoreTask,
+  FamilyMember,
+  HouseholdState,
+  StreakGoal,
+} from "@/types/household";
 
 const STORAGE_KEY = "familien_haushalt_v2";
 const WRITE_SETTLE_MS = 2500;
@@ -114,6 +119,43 @@ function mergeMembersPreservingBalances(
   });
 }
 
+function mergeTasksPreservingStreak(
+  incomingTasks: ChoreTask[],
+  fallbackTasks: ChoreTask[],
+  preferLocalStreak: boolean
+): ChoreTask[] {
+  if (!preferLocalStreak || fallbackTasks.length === 0) {
+    return incomingTasks;
+  }
+
+  const fallbackById = new Map(fallbackTasks.map((t) => [t.id, t]));
+  return incomingTasks.map((task) => {
+    const prev = fallbackById.get(task.id);
+    if (!prev?.streak?.enabled) return task;
+
+    if (!task.streak?.enabled) {
+      return { ...task, streak: prev.streak };
+    }
+
+    const incomingCount = Number(task.streak.count) || 0;
+    const prevCount = Number(prev.streak.count) || 0;
+    if (incomingCount < prevCount) {
+      return {
+        ...task,
+        streak: {
+          ...prev.streak,
+          ...task.streak,
+          count: prevCount,
+          lastApprovedDate:
+            task.streak.lastApprovedDate ?? prev.streak.lastApprovedDate,
+        },
+      };
+    }
+
+    return task;
+  });
+}
+
 function mergePreservingExtras(
   incoming: HouseholdState,
   fallback: HouseholdState,
@@ -136,6 +178,12 @@ function mergePreservingExtras(
     preferLocalBalances
   );
 
+  const mergedTasks = mergeTasksPreservingStreak(
+    cleaned.tasks ?? [],
+    fallback.tasks ?? [],
+    preferLocalBalances
+  );
+
   const cleanedPause = cleaned as HouseholdStateWithGlobalPause;
   const fallbackPause = fallback as HouseholdStateWithGlobalPause;
   const keepGlobalPause =
@@ -155,6 +203,7 @@ function mergePreservingExtras(
         }
       : {}),
     members: mergedMembers,
+    tasks: mergedTasks,
     streakGoals: mergeStreakGoalsPreservingExtras(
       cleaned.streakGoals ?? (incoming as HouseholdState).streakGoals,
       fallback.streakGoals,

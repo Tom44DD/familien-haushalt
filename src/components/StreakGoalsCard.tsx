@@ -119,6 +119,10 @@ function getMilestoneReward(
   };
 }
 
+function normalizeTitleKey(title: string): string {
+  return title.trim().toLowerCase();
+}
+
 export function StreakGoalsCard({
   child,
   streakGoals,
@@ -157,6 +161,22 @@ export function StreakGoalsCard({
     const map = new Map<string, ChoreTask>();
     for (const t of tasks) {
       map.set(t.id, t);
+    }
+    return map;
+  }, [tasks]);
+
+  const taskByTitle = useMemo(() => {
+    const map = new Map<string, ChoreTask>();
+    for (const t of tasks) {
+      const key = normalizeTitleKey(t.title);
+      const existing = map.get(key);
+      if (
+        !existing ||
+        (!existing.streak?.enabled && t.streak?.enabled) ||
+        (t.streak?.count ?? 0) > (existing.streak?.count ?? 0)
+      ) {
+        map.set(key, t);
+      }
     }
     return map;
   }, [tasks]);
@@ -445,10 +465,26 @@ export function StreakGoalsCard({
       ) : (
         <div className="mt-3 space-y-2.5">
           {goals.map((goal) => {
-            const linkedTask = goal.taskId ? taskById.get(goal.taskId) : undefined;
-            const currentCount = linkedTask?.streak?.enabled
-              ? linkedTask.streak.count
-              : child.streakDays;
+            const linkedTask =
+              (goal.taskId ? taskById.get(goal.taskId) : undefined) ??
+              taskByTitle.get(normalizeTitleKey(goal.title));
+
+            const taskStreakCount =
+              linkedTask?.streak &&
+              (linkedTask.streak.enabled ||
+                Number(linkedTask.streak.count) > 0 ||
+                Boolean(linkedTask.streak.lastApprovedDate))
+                ? Math.max(0, Math.round(Number(linkedTask.streak.count) || 0))
+                : undefined;
+
+            const goalOwnCount =
+              typeof goal.currentCount === "number"
+                ? Math.max(0, Math.round(goal.currentCount))
+                : typeof goal.streakDays === "number"
+                  ? Math.max(0, Math.round(goal.streakDays))
+                  : undefined;
+
+            const currentCount = taskStreakCount ?? goalOwnCount ?? 0;
 
             const goalMode = normalizeScheduleMode(
               goal.scheduleMode ?? normalizedGlobalMode
