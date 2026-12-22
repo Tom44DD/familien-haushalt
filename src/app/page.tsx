@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { createClient } from "@supabase/supabase-js";
 import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
@@ -20,23 +19,16 @@ import { TaskList } from "@/components/TaskList";
 import { WishGoalCard } from "@/components/WishGoalCard";
 import { CHORE_TEMPLATES, type ChoreTemplate } from "@/data/choreTemplates";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
+import { useActiveHouseholdMember } from "@/hooks/useActiveHouseholdMember";
 import { useHouseholdActions } from "@/hooks/useHouseholdActions";
 import { useHouseholdAuth } from "@/hooks/useHouseholdAuth";
 import { useHouseholdSync } from "@/hooks/useHouseholdSync";
 import { useParentPin } from "@/hooks/useParentPin";
-import { appendActivityLog } from "@/lib/activityLog";
-import { applyDueChoreResets } from "@/lib/choreReset";
-import { fetchLinkedMemberSession } from "@/lib/householdDb";
-import { mapEmailToMemberId } from "@/lib/householdAuthMap";
+import { useStreakAutoReset } from "@/hooks/useStreakAutoReset";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
-import { getBerlinTodayKey, isPauseActive } from "@/lib/streakPause";
-import {
-  collectExpiredPauseTargets,
-  type GoalWithPause,
-  isTaskStreakPausedNow,
-  type TaskWithPause,
-} from "@/lib/streakPauseState";
-import type { Cadence, ChoreTask, FamilyMember, Role } from "@/types/household";
+import { getBerlinTodayKey } from "@/lib/streakPause";
+import { type GoalWithPause, isTaskStreakPausedNow } from "@/lib/streakPauseState";
+import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 const emptySubscribe = () => () => {};
 const DEFAULT_TEMPLATE_AREA: ChoreTemplate["area"] =
@@ -108,11 +100,6 @@ export default function HomePage() {
     sessionKey: string;
     memberId: string;
   } | null>(null);
-  const [linkedAccount, setLinkedAccount] = useState<{
-    sessionKey: string;
-    memberId: string;
-    role: Role;
-  } | null>(null);
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
@@ -128,39 +115,18 @@ export default function HomePage() {
     [state.streakGoals]
   );
 
-  useEffect(() => {
-    let active = true;
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-    if (!sessionKey || !auth.supabaseConfigured || !url || !anonKey) {
-      return () => {
-        active = false;
-      };
-    }
-
-    const supabase = createClient(url, anonKey);
-
-    void fetchLinkedMemberSession(supabase)
-      .then((linked) => {
-        if (!active || !linked) return;
-        setLinkedAccount({
-          sessionKey,
-          memberId: linked.memberId,
-          role: linked.role,
-        });
-      })
-      .catch(() => {
-        // Fallback auf Email-Mapping unten
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [sessionKey, auth.supabaseConfigured]);
-
   const members: FamilyMember[] =
     state.members.length > 0 ? state.members : INITIAL_HOUSEHOLD_STATE.members;
+
+  const { isChildAccount, activeUserId, clearLinkedAccount } =
+    useActiveHouseholdMember({
+      sessionKey,
+      supabaseConfigured: auth.supabaseConfigured,
+      userEmail: auth.userEmail,
+      members,
+      selectedUserId,
+      sessionOverrideUserId,
+    });
 
   const wishGoals = useMemo(
     () => sanitizeWishGoals(state.wishGoals, state.wishGoal),
@@ -177,47 +143,6 @@ export default function HomePage() {
     [state.deletedTemplateIds]
   );
 
-  const activeLinkedAccount =
-    sessionKey && linkedAccount && linkedAccount.sessionKey === sessionKey
-      ? linkedAccount
-      : null;
-
-  const mappedSessionMemberId = useMemo(() => {
-    if (!sessionKey) return null;
-    if (activeLinkedAccount?.memberId) return activeLinkedAccount.memberId;
-    return mapEmailToMemberId(auth.userEmail, members) ?? null;
-  }, [sessionKey, activeLinkedAccount, auth.userEmail, members]);
-
-  const isChildAccount = useMemo(() => {
-    if (!sessionKey) return false;
-    if (activeLinkedAccount) return activeLinkedAccount.role === "child";
-    const mappedMember = members.find((m) => m.id === mappedSessionMemberId);
-    return mappedMember?.role === "child";
-  }, [sessionKey, activeLinkedAccount, members, mappedSessionMemberId]);
-
-  const activeUserId = useMemo(() => {
-    if (isChildAccount && mappedSessionMemberId) {
-      return mappedSessionMemberId;
-    }
-    if (
-      sessionKey &&
-      sessionOverrideUserId &&
-      sessionOverrideUserId.sessionKey === sessionKey
-    ) {
-      return sessionOverrideUserId.memberId;
-    }
-    if (sessionKey && mappedSessionMemberId) {
-      return mappedSessionMemberId;
-    }
-    return selectedUserId;
-  }, [
-    isChildAccount,
-    sessionKey,
-    sessionOverrideUserId,
-    mappedSessionMemberId,
-    selectedUserId,
-  ]);
-
   const pin = useParentPin((memberId) => {
     if (isChildAccount) return;
     setSelectedUserId(memberId);
@@ -226,169 +151,13 @@ export default function HomePage() {
     }
   });
 
-  useEffect(() => {
-    if (!mounted) return;
-
-    const todayKey = getBerlinTodayKey();
-    const {
-      globalPauseActive,
-      expiredGlobalPause,
-      expiredGoalIds,
-      expiredTaskIds,
-      hasExpiredPause,
-    } = collectExpiredPauseTargets({
-      globalPaused: Boolean(state.streakPaused),
-      globalPausedUntil,
-      streakGoals: streakGoalsWithPause,
-      tasks: state.tasks,
-      todayKey,
-    });
-
-    const resetOptions = {
-      globalPaused: globalPauseActive,
-      globalScheduleMode: state.streakScheduleMode ?? "daily",
-    };
-
-    const signature = [
-      todayKey,
-      globalPauseActive ? "1" : "0",
-      globalPausedUntil ?? "",
-      expiredGlobalPause ? "exp" : "ok",
-      expiredGoalIds.join(","),
-      expiredTaskIds.join(","),
-      state.streakScheduleMode ?? "daily",
-      ...state.tasks.map(
-        (t) =>
-          `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}:${t.streak?.count ?? 0}:${t.streak?.paused ? 1 : 0}:${(t as TaskWithPause).streak?.pausedUntil ?? ""}:${t.streak?.scheduleMode ?? ""}`
-      ),
-    ].join("|");
-
-    if (autoResetSignatureRef.current === signature) return;
-    autoResetSignatureRef.current = signature;
-
-    const { resetCount } = applyDueChoreResets(
-      state.tasks,
-      new Date(),
-      resetOptions
-    );
-
-    if (resetCount === 0 && !hasExpiredPause) return;
-
-    void Promise.resolve(
-      commitState((prev) => {
-        const prevWithPause = prev as typeof prev & { streakPausedUntil?: string };
-        const prevGlobalActive = isPauseActive(
-          Boolean(prev.streakPaused),
-          prevWithPause.streakPausedUntil,
-          todayKey
-        );
-        const result = applyDueChoreResets(prev.tasks, new Date(), {
-          globalPaused: prevGlobalActive,
-          globalScheduleMode: prev.streakScheduleMode ?? "daily",
-        });
-
-        const nextGoals = (prev.streakGoals ?? []).map((g) => {
-          const gWithUntil = g as GoalWithPause;
-          if (
-            gWithUntil.paused &&
-            gWithUntil.pausedUntil &&
-            !isPauseActive(gWithUntil.paused, gWithUntil.pausedUntil, todayKey)
-          ) {
-            return {
-              ...g,
-              paused: false,
-              pauseReason: undefined,
-              pausedAt: undefined,
-              pausedUntil: undefined,
-            };
-          }
-          return g;
-        });
-
-        const nextTasks = result.tasks.map((t) => {
-          const s = (t as TaskWithPause).streak;
-          if (
-            s?.enabled &&
-            s.paused &&
-            s.pausedUntil &&
-            !isPauseActive(s.paused, s.pausedUntil, todayKey)
-          ) {
-            return {
-              ...t,
-              streak: {
-                ...s,
-                paused: false,
-                pauseReason: undefined,
-                pausedAt: undefined,
-                pausedUntil: undefined,
-              },
-            };
-          }
-          return t;
-        });
-
-        const clearGlobal =
-          Boolean(prev.streakPaused) &&
-          Boolean(prevWithPause.streakPausedUntil) &&
-          !prevGlobalActive;
-
-        const changedGoals =
-          nextGoals.some((g, i) => g !== (prev.streakGoals ?? [])[i]);
-        const changedTasks =
-          result.resetCount > 0 ||
-          nextTasks.some((t, i) => t !== prev.tasks[i]);
-
-        if (!clearGlobal && !changedGoals && !changedTasks) return prev;
-
-        let nextLog = prev.activityLog;
-        if (result.resetCount > 0) {
-          nextLog = appendActivityLog(nextLog, {
-            actorId: "system",
-            actorName: "System",
-            category: "system",
-            message: `${result.resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`,
-          });
-        }
-        if (clearGlobal || changedGoals || changedTasks) {
-          nextLog = appendActivityLog(nextLog, {
-            actorId: "system",
-            actorName: "System",
-            category: "system",
-            message: "Abgelaufene Streak-Pause automatisch beendet.",
-          });
-        }
-
-        return {
-          ...prev,
-          ...(clearGlobal
-            ? {
-                streakPaused: false,
-                streakPauseReason: undefined,
-                streakPausedAt: undefined,
-                streakPausedUntil: undefined,
-              }
-            : {}),
-          streakGoals: nextGoals,
-          tasks: nextTasks,
-          activityLog: nextLog,
-        } as typeof prev;
-      })
-    ).then(() => {
-      if (resetCount > 0) {
-        setResetNotice(
-          `${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
-        );
-      }
-    });
-  }, [
+  useStreakAutoReset({
     mounted,
-    state.tasks,
-    streakGoalsWithPause,
-    state.streakPaused,
-    globalPausedUntil,
-    state.streakScheduleMode,
+    state,
     commitState,
-  ]);
+    onResetNotice: setResetNotice,
+    resetSignatureRef: autoResetSignatureRef,
+  });
 
   const activeUser: FamilyMember = useMemo(
     () =>
@@ -568,7 +337,7 @@ export default function HomePage() {
     setResetNotice(null);
     setShowDailyCelebration(false);
     setSessionOverrideUserId(null);
-    setLinkedAccount(null);
+    clearLinkedAccount();
     pin.lockParentMode();
     setSelectedUserId("mia");
     void auth.handleSignOut();
