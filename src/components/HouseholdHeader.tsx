@@ -7,6 +7,7 @@ type HouseholdHeaderProps = {
   members: HouseholdMember[];
   activeUserId: string;
   parentUnlocked: boolean;
+  lockProfileSwitcher?: boolean;
   showSignOut: boolean;
   syncStatus: SyncStatus;
   syncError: string;
@@ -19,6 +20,7 @@ export function HouseholdHeader({
   members,
   activeUserId,
   parentUnlocked,
+  lockProfileSwitcher = false,
   showSignOut,
   syncStatus,
   syncError,
@@ -26,6 +28,9 @@ export function HouseholdHeader({
   onLockParent,
   onSignOut,
 }: HouseholdHeaderProps) {
+  const activeMember =
+    members.find((m) => m.id === activeUserId) ?? members[0] ?? null;
+
   return (
     <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
       <div>
@@ -58,29 +63,39 @@ export function HouseholdHeader({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {members.map((m) => (
-          <button
-            key={m.id}
-            type="button"
-            onClick={() => onSelectMember(m.id)}
-            className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-              activeUserId === m.id
-                ? "bg-emerald-500 text-slate-950"
-                : "bg-slate-900 text-slate-300 hover:bg-slate-800"
-            }`}
-          >
-            {m.avatar} {m.name}
-            {m.role === "parent" && !parentUnlocked ? " 🔒" : ""}
-          </button>
-        ))}
-        {parentUnlocked && (
-          <button
-            type="button"
-            onClick={onLockParent}
-            className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800"
-          >
-            Eltern sperren
-          </button>
+        {lockProfileSwitcher ? (
+          activeMember && (
+            <div className="rounded-lg bg-emerald-500/15 px-3 py-2 text-sm font-medium text-emerald-200 ring-1 ring-emerald-500/30">
+              {activeMember.avatar} {activeMember.name}
+            </div>
+          )
+        ) : (
+          <>
+            {members.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onSelectMember(m.id)}
+                className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
+                  activeUserId === m.id
+                    ? "bg-emerald-500 text-slate-950"
+                    : "bg-slate-900 text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                {m.avatar} {m.name}
+                {m.role === "parent" && !parentUnlocked ? " 🔒" : ""}
+              </button>
+            ))}
+            {parentUnlocked && (
+              <button
+                type="button"
+                onClick={onLockParent}
+                className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Eltern sperren
+              </button>
+            )}
+          </>
         )}
         {showSignOut && (
           <button

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createClient } from "@supabase/supabase-js";
 import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
@@ -24,9 +25,10 @@ import { useHouseholdSync } from "@/hooks/useHouseholdSync";
 import { useParentPin } from "@/hooks/useParentPin";
 import { appendActivityLog } from "@/lib/activityLog";
 import { applyDueChoreResets } from "@/lib/choreReset";
+import { fetchLinkedMemberSession } from "@/lib/householdDb";
 import { mapEmailToMemberId } from "@/lib/householdAuthMap";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
-import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
+import type { Cadence, ChoreTask, FamilyMember, Role } from "@/types/household";
 
 const emptySubscribe = () => () => {};
 const DEFAULT_TEMPLATE_AREA: ChoreTemplate["area"] =
@@ -84,12 +86,48 @@ export default function HomePage() {
     sessionKey: string;
     memberId: string;
   } | null>(null);
+  const [linkedAccount, setLinkedAccount] = useState<{
+    sessionKey: string;
+    memberId: string;
+    role: Role;
+  } | null>(null);
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const autoResetSignatureRef = useRef<string | null>(null);
 
   const sessionKey = auth.session?.user?.id ?? null;
+
+  useEffect(() => {
+    let active = true;
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    if (!sessionKey || !auth.supabaseConfigured || !url || !anonKey) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const supabase = createClient(url, anonKey);
+
+    void fetchLinkedMemberSession(supabase)
+      .then((linked) => {
+        if (!active || !linked) return;
+        setLinkedAccount({
+          sessionKey,
+          memberId: linked.memberId,
+          role: linked.role,
+        });
+      })
+      .catch(() => {
+        // Fallback auf Email-Mapping unten
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [sessionKey, auth.supabaseConfigured]);
 
   const members: FamilyMember[] =
     state.members.length > 0 ? state.members : INITIAL_HOUSEHOLD_STATE.members;
@@ -109,12 +147,28 @@ export default function HomePage() {
     [state.deletedTemplateIds]
   );
 
+  const activeLinkedAccount =
+    sessionKey && linkedAccount && linkedAccount.sessionKey === sessionKey
+      ? linkedAccount
+      : null;
+
   const mappedSessionMemberId = useMemo(() => {
     if (!sessionKey) return null;
+    if (activeLinkedAccount?.memberId) return activeLinkedAccount.memberId;
     return mapEmailToMemberId(auth.userEmail, members) ?? null;
-  }, [sessionKey, auth.userEmail, members]);
+  }, [sessionKey, activeLinkedAccount, auth.userEmail, members]);
+
+  const isChildAccount = useMemo(() => {
+    if (!sessionKey) return false;
+    if (activeLinkedAccount) return activeLinkedAccount.role === "child";
+    const mappedMember = members.find((m) => m.id === mappedSessionMemberId);
+    return mappedMember?.role === "child";
+  }, [sessionKey, activeLinkedAccount, members, mappedSessionMemberId]);
 
   const activeUserId = useMemo(() => {
+    if (isChildAccount && mappedSessionMemberId) {
+      return mappedSessionMemberId;
+    }
     if (
       sessionKey &&
       sessionOverrideUserId &&
@@ -126,9 +180,16 @@ export default function HomePage() {
       return mappedSessionMemberId;
     }
     return selectedUserId;
-  }, [sessionKey, sessionOverrideUserId, mappedSessionMemberId, selectedUserId]);
+  }, [
+    isChildAccount,
+    sessionKey,
+    sessionOverrideUserId,
+    mappedSessionMemberId,
+    selectedUserId,
+  ]);
 
   const pin = useParentPin((memberId) => {
+    if (isChildAccount) return;
     setSelectedUserId(memberId);
     if (sessionKey) {
       setSessionOverrideUserId({ sessionKey, memberId });
@@ -173,13 +234,31 @@ export default function HomePage() {
   const activeUser: FamilyMember = useMemo(
     () =>
       members.find((m) => m.id === activeUserId) ??
+      members.find((m) => m.id === "mia") ??
       members[0] ??
       INITIAL_HOUSEHOLD_STATE.members[0],
     [members, activeUserId]
   );
 
-  const isParent = activeUser.role === "parent" && pin.parentUnlocked;
-  const childMember = members.find((m) => m.role === "child");
+  const isParent =
+    !isChildAccount && activeUser.role === "parent" && pin.parentUnlocked;
+
+  const childMember = useMemo(() => {
+    if (isChildAccount) return activeUser;
+    return members.find((m) => m.role === "child");
+  }, [isChildAccount, activeUser, members]);
+
+  const headerMembers = useMemo(() => {
+    if (isChildAccount) {
+      return members.filter((m) => m.id === activeUser.id);
+    }
+    return members;
+  }, [isChildAccount, members, activeUser.id]);
+
+  const visibleRedemptions = useMemo(() => {
+    if (!isChildAccount) return state.redemptions;
+    return state.redemptions.filter((r) => r.memberId === activeUser.id);
+  }, [isChildAccount, state.redemptions, activeUser.id]);
 
   const closeEditModal = useCallback(() => setEditingTaskId(null), []);
 
@@ -201,9 +280,11 @@ export default function HomePage() {
   );
 
   const visibleTasks = useMemo(() => {
-    const filtered = state.tasks.filter((t) =>
-      filterCadence === "all" ? true : t.cadence === filterCadence
-    );
+    const filtered = state.tasks.filter((t) => {
+      if (filterCadence !== "all" && t.cadence !== filterCadence) return false;
+      if (!isChildAccount) return true;
+      return t.assigneeId === activeUser.id || isOpenForAllTask(t);
+    });
 
     return [...filtered].sort((a, b) => {
       const rankDiff = getTaskStatusRank(a.status) - getTaskStatusRank(b.status);
@@ -216,14 +297,15 @@ export default function HomePage() {
         sensitivity: "base",
       });
     });
-  }, [state.tasks, filterCadence]);
+  }, [state.tasks, filterCadence, isChildAccount, activeUser.id]);
 
   const openForAllTasks = useMemo(
-    () => visibleTasks.filter((t) => !t.assigneeId || t.assigneeId === "any"),
+    () => visibleTasks.filter((t) => isOpenForAllTask(t)),
     [visibleTasks]
   );
 
   function selectMember(memberId: string) {
+    if (isChildAccount) return;
     const target = members.find((m) => m.id === memberId);
     if (!target) return;
 
@@ -243,6 +325,7 @@ export default function HomePage() {
     setEditingTaskId(null);
     setResetNotice(null);
     setSessionOverrideUserId(null);
+    setLinkedAccount(null);
     pin.lockParentMode();
     setSelectedUserId("mia");
     void auth.handleSignOut();
@@ -312,9 +395,10 @@ export default function HomePage() {
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-4 py-6">
       <HouseholdHeader
-        members={members}
+        members={headerMembers}
         activeUserId={activeUser.id}
-        parentUnlocked={pin.parentUnlocked}
+        parentUnlocked={isChildAccount ? false : pin.parentUnlocked}
+        lockProfileSwitcher={isChildAccount}
         showSignOut={Boolean(auth.session)}
         syncStatus={syncStatus}
         syncError={syncError}
@@ -354,7 +438,7 @@ export default function HomePage() {
       )}
 
       <MemberCards
-        members={members}
+        members={headerMembers}
         tasks={visibleTasks}
         activeUserId={activeUser.id}
         isParent={isParent}
@@ -367,7 +451,7 @@ export default function HomePage() {
       {openForAllTasks.length > 0 && (
         <TaskList
           tasks={openForAllTasks}
-          members={members}
+          members={headerMembers}
           filterCadence={filterCadence}
           isParent={isParent}
           onFilterChange={setFilterCadence}
@@ -403,7 +487,7 @@ export default function HomePage() {
       {!isParent && rewardCatalogSection}
 
       <RedemptionList
-        redemptions={state.redemptions}
+        redemptions={visibleRedemptions}
         isParent={isParent}
         onFulfill={actions.fulfillRedemption}
         onReject={actions.rejectRedemption}
@@ -427,7 +511,9 @@ export default function HomePage() {
 
       {isParent && <CreateTaskForm onCreate={actions.createTask} />}
 
-      <ActivityLogList entries={state.activityLog ?? []} defaultOpen={false} />
+      {!isChildAccount && (
+        <ActivityLogList entries={state.activityLog ?? []} defaultOpen={false} />
+      )}
 
       {isParent && wishGoalSection}
       {isParent && rewardCatalogSection}
@@ -462,7 +548,7 @@ export default function HomePage() {
         />
       )}
 
-      {pin.pinModalMode && (
+      {!isChildAccount && pin.pinModalMode && (
         <ParentPinModal
           mode={pin.pinModalMode === "setup" ? "setup" : "unlock"}
           pinInput={pin.pinInput}

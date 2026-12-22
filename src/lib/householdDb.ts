@@ -23,6 +23,12 @@ import {
 export const HOUSEHOLD_STORAGE_KEY = "familien-haushalt-state-v1";
 export const HOUSEHOLD_STATE_ID = "default";
 
+export interface LinkedMemberSession {
+  userId: string;
+  memberId: string;
+  role: "parent" | "child";
+}
+
 type MemberRow = {
   id: string;
   name: string;
@@ -269,6 +275,39 @@ export function saveLocalHouseholdState(state: HouseholdState): void {
   }
 }
 
+export async function fetchLinkedMemberSession(
+  supabase: SupabaseClient
+): Promise<LinkedMemberSession | null> {
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) return null;
+
+  const { data: link, error: linkError } = await supabase
+    .from("household_user_links")
+    .select("member_id")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (linkError || !link?.member_id) return null;
+
+  const { data: member, error: memberError } = await supabase
+    .from("household_members")
+    .select("id, role")
+    .eq("id", link.member_id)
+    .maybeSingle();
+
+  if (memberError || !member) return null;
+
+  return {
+    userId: user.id,
+    memberId: member.id as string,
+    role: member.role === "parent" ? "parent" : "child",
+  };
+}
+
 function mapRowsToState(
   memberRows: MemberRow[],
   taskRows: TaskRow[],
@@ -335,8 +374,12 @@ function mapRowsToState(
 }
 
 export async function fetchHouseholdStateFromSupabase(
-  supabase: SupabaseClient
+  supabase: SupabaseClient,
+  session?: LinkedMemberSession | null
 ): Promise<HouseholdState | null> {
+  const resolvedSession =
+    session !== undefined ? session : await fetchLinkedMemberSession(supabase);
+
   const [membersRes, tasksRes, redemptionsRes, metaRes] = await Promise.all([
     supabase
       .from("household_members")
@@ -509,7 +552,7 @@ export async function fetchHouseholdStateFromSupabase(
       ? localStreakGoals
       : remoteStreakGoals;
 
-  return mapRowsToState(
+  const mappedState = mapRowsToState(
     memberRows,
     taskRows,
     redemptionRows,
@@ -522,13 +565,41 @@ export async function fetchHouseholdStateFromSupabase(
     wishGoals,
     streakGoals
   );
+
+  if (resolvedSession?.role === "child") {
+    return {
+      ...mappedState,
+      members: mappedState.members.filter(
+        (m) => m.id === resolvedSession.memberId
+      ),
+      tasks: mappedState.tasks.filter(
+        (t) =>
+          t.assigneeId === resolvedSession.memberId || t.assigneeId === "any"
+      ),
+      redemptions: mappedState.redemptions.filter(
+        (r) => r.memberId === resolvedSession.memberId
+      ),
+      activityLog: [],
+    };
+  }
+
+  return mappedState;
 }
 
 export async function saveHouseholdStateToSupabase(
   supabase: SupabaseClient,
-  state: HouseholdState
+  state: HouseholdState,
+  session?: LinkedMemberSession | null
 ): Promise<void> {
-  const memberRows: MemberRow[] = state.members.map((m, index) => ({
+  const resolvedSession =
+    session !== undefined ? session : await fetchLinkedMemberSession(supabase);
+  const isChildSession = resolvedSession?.role === "child";
+
+  const scopedMembers = isChildSession
+    ? state.members.filter((m) => m.id === resolvedSession.memberId)
+    : state.members;
+
+  const memberRows: MemberRow[] = scopedMembers.map((m, index) => ({
     id: m.id,
     name: m.name,
     role: m.role,
@@ -539,7 +610,14 @@ export async function saveHouseholdStateToSupabase(
     sort_order: index,
   }));
 
-  const taskRows: TaskRow[] = state.tasks.map((t, index) => ({
+  const scopedTasks = isChildSession
+    ? state.tasks.filter(
+        (t) =>
+          t.assigneeId === resolvedSession.memberId || t.assigneeId === "any"
+      )
+    : state.tasks;
+
+  const taskRows: TaskRow[] = scopedTasks.map((t, index) => ({
     id: t.id,
     title: t.title,
     description: t.description,
@@ -555,7 +633,11 @@ export async function saveHouseholdStateToSupabase(
     sort_order: index,
   }));
 
-  const redemptionRows: RedemptionRow[] = state.redemptions.map((r) => ({
+  const scopedRedemptions = isChildSession
+    ? state.redemptions.filter((r) => r.memberId === resolvedSession.memberId)
+    : state.redemptions;
+
+  const redemptionRows: RedemptionRow[] = scopedRedemptions.map((r) => ({
     id: r.id,
     member_id: r.memberId,
     label: r.label,
@@ -566,27 +648,31 @@ export async function saveHouseholdStateToSupabase(
     created_at: r.createdAt,
   }));
 
-  const { error: membersError } = await supabase
-    .from("household_members")
-    .upsert(memberRows, { onConflict: "id" });
-  if (membersError) throw membersError;
+  if (memberRows.length > 0) {
+    const { error: membersError } = await supabase
+      .from("household_members")
+      .upsert(memberRows, { onConflict: "id" });
+    if (membersError) throw membersError;
+  }
 
-  const { data: existingTasks, error: existingTasksError } = await supabase
-    .from("chore_tasks")
-    .select("id");
-  if (existingTasksError) throw existingTasksError;
-
-  const nextTaskIds = new Set(taskRows.map((t) => t.id));
-  const staleTaskIds = (existingTasks ?? [])
-    .map((row) => row.id as string)
-    .filter((id) => !nextTaskIds.has(id));
-
-  if (staleTaskIds.length > 0) {
-    const { error: deleteTasksError } = await supabase
+  if (!isChildSession) {
+    const { data: existingTasks, error: existingTasksError } = await supabase
       .from("chore_tasks")
-      .delete()
-      .in("id", staleTaskIds);
-    if (deleteTasksError) throw deleteTasksError;
+      .select("id");
+    if (existingTasksError) throw existingTasksError;
+
+    const nextTaskIds = new Set(taskRows.map((t) => t.id));
+    const staleTaskIds = (existingTasks ?? [])
+      .map((row) => row.id as string)
+      .filter((id) => !nextTaskIds.has(id));
+
+    if (staleTaskIds.length > 0) {
+      const { error: deleteTasksError } = await supabase
+        .from("chore_tasks")
+        .delete()
+        .in("id", staleTaskIds);
+      if (deleteTasksError) throw deleteTasksError;
+    }
   }
 
   if (taskRows.length > 0) {
@@ -596,21 +682,23 @@ export async function saveHouseholdStateToSupabase(
     if (tasksError) throw tasksError;
   }
 
-  const { data: existingRedemptions, error: existingRedemptionsError } =
-    await supabase.from("redemptions").select("id");
-  if (existingRedemptionsError) throw existingRedemptionsError;
+  if (!isChildSession) {
+    const { data: existingRedemptions, error: existingRedemptionsError } =
+      await supabase.from("redemptions").select("id");
+    if (existingRedemptionsError) throw existingRedemptionsError;
 
-  const nextRedemptionIds = new Set(redemptionRows.map((r) => r.id));
-  const staleRedemptionIds = (existingRedemptions ?? [])
-    .map((row) => row.id as string)
-    .filter((id) => !nextRedemptionIds.has(id));
+    const nextRedemptionIds = new Set(redemptionRows.map((r) => r.id));
+    const staleRedemptionIds = (existingRedemptions ?? [])
+      .map((row) => row.id as string)
+      .filter((id) => !nextRedemptionIds.has(id));
 
-  if (staleRedemptionIds.length > 0) {
-    const { error: deleteRedemptionsError } = await supabase
-      .from("redemptions")
-      .delete()
-      .in("id", staleRedemptionIds);
-    if (deleteRedemptionsError) throw deleteRedemptionsError;
+    if (staleRedemptionIds.length > 0) {
+      const { error: deleteRedemptionsError } = await supabase
+        .from("redemptions")
+        .delete()
+        .in("id", staleRedemptionIds);
+      if (deleteRedemptionsError) throw deleteRedemptionsError;
+    }
   }
 
   if (redemptionRows.length > 0) {
@@ -618,6 +706,11 @@ export async function saveHouseholdStateToSupabase(
       .from("redemptions")
       .upsert(redemptionRows, { onConflict: "id" });
     if (redemptionsError) throw redemptionsError;
+  }
+
+  // Kinder dürfen die globale Haushalts-Meta-Tabelle nicht überschreiben
+  if (isChildSession) {
+    return;
   }
 
   const activityLog = normalizeActivityLog(state.activityLog);
@@ -728,16 +821,18 @@ export async function saveHouseholdStateToSupabase(
 }
 
 export async function fetchHouseholdFromSupabase(
-  supabase: SupabaseClient
+  supabase: SupabaseClient,
+  session?: LinkedMemberSession | null
 ): Promise<HouseholdState | null> {
-  return fetchHouseholdStateFromSupabase(supabase);
+  return fetchHouseholdStateFromSupabase(supabase, session);
 }
 
 export async function upsertHouseholdToSupabase(
   supabase: SupabaseClient,
-  state: HouseholdState
+  state: HouseholdState,
+  session?: LinkedMemberSession | null
 ): Promise<void> {
-  return saveHouseholdStateToSupabase(supabase, state);
+  return saveHouseholdStateToSupabase(supabase, state, session);
 }
 
 export function subscribeHouseholdChanges(
