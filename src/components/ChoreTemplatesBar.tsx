@@ -5,13 +5,15 @@ import type { ChoreArea, ChoreTemplate } from "@/data/choreTemplates";
 import { CHORE_TEMPLATES } from "@/data/choreTemplates";
 import type { Cadence, FamilyMember, RewardType } from "@/types/household";
 
+type TemplateWithDueDate = ChoreTemplate & { dueDate?: string };
+
 interface ChoreTemplatesBarProps {
   members: FamilyMember[];
-  customTemplates?: ChoreTemplate[];
+  customTemplates?: TemplateWithDueDate[];
   hiddenTemplateIds?: string[];
   deletedTemplateIds?: string[];
-  onApplyTemplate: (template: ChoreTemplate) => void;
-  onSaveCustomTemplate?: (template: ChoreTemplate) => void;
+  onApplyTemplate: (template: TemplateWithDueDate, dueDate?: string) => void;
+  onSaveCustomTemplate?: (template: TemplateWithDueDate) => void;
   onDeleteCustomTemplate?: (templateId: string) => void;
   onDeleteTemplate?: (templateId: string) => void;
   onHideTemplate?: (templateId: string) => void;
@@ -24,7 +26,7 @@ interface CategoryGroup {
   key: CategoryGroupKey;
   label: string;
   order: number;
-  items: ChoreTemplate[];
+  items: TemplateWithDueDate[];
 }
 
 const CADENCE_LABEL: Record<Cadence, string> = {
@@ -45,6 +47,13 @@ const AREAS: ChoreArea[] = [
   "Draußen",
 ];
 
+const PARENT_ASSIGNEES = new Set(["tom", "romina"]);
+
+function isParentAssignee(assigneeId: string, members: FamilyMember[]): boolean {
+  if (PARENT_ASSIGNEES.has(assigneeId)) return true;
+  return members.some((m) => m.id === assigneeId && m.role === "parent");
+}
+
 function classifyGroup(template: ChoreTemplate): CategoryGroupKey {
   const haystack = `${template.id} ${template.title} ${template.description}`.toLowerCase();
   if (
@@ -63,7 +72,8 @@ function classifyGroup(template: ChoreTemplate): CategoryGroupKey {
   return "mia";
 }
 
-function formatReward(template: ChoreTemplate): string {
+function formatReward(template: ChoreTemplate, isParent: boolean): string {
+  if (isParent) return "Ohne Guthaben";
   const parts: string[] = [];
   if (
     (template.rewardType === "screen_time_min" || template.rewardType === "both") &&
@@ -85,10 +95,17 @@ function formatReward(template: ChoreTemplate): string {
   return parts.length > 0 ? parts.join(" + ") : "Ohne Guthaben";
 }
 
-function formatStreakBadge(template: ChoreTemplate): string | null {
-  if (!template.streak?.enabled) return null;
+function formatStreakBadge(template: ChoreTemplate, isParent: boolean): string | null {
+  if (isParent || !template.streak?.enabled) return null;
   const target = Math.max(1, template.streak.targetDays ?? 7);
   return `Streak ${target}d`;
+}
+
+function formatDueDateBadge(dueDate?: string): string | null {
+  if (!dueDate) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dueDate.trim());
+  if (!match) return null;
+  return `Bis ${match[3]}.${match[2]}.${match[1]}`;
 }
 
 export function ChoreTemplatesBar({
@@ -110,7 +127,9 @@ export function ChoreTemplatesBar({
     parents: defaultExpanded,
     all: defaultExpanded,
   });
-  const [editingTemplate, setEditingTemplate] = useState<ChoreTemplate | null>(null);
+  const [applyingTemplate, setApplyingTemplate] = useState<TemplateWithDueDate | null>(null);
+  const [applyDueDate, setApplyDueDate] = useState<string>("");
+  const [editingTemplate, setEditingTemplate] = useState<TemplateWithDueDate | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const memberNameById = useMemo(() => {
@@ -133,7 +152,7 @@ export function ChoreTemplatesBar({
   );
 
   const groups = useMemo<CategoryGroup[]>(() => {
-    const mergedById = new Map<string, ChoreTemplate>();
+    const mergedById = new Map<string, TemplateWithDueDate>();
     for (const tpl of CHORE_TEMPLATES) {
       if (!excludedIdSet.has(tpl.id)) {
         mergedById.set(tpl.id, tpl);
@@ -145,7 +164,7 @@ export function ChoreTemplatesBar({
       }
     }
 
-    const buckets: Record<CategoryGroupKey, ChoreTemplate[]> = {
+    const buckets: Record<CategoryGroupKey, TemplateWithDueDate[]> = {
       cat: [],
       mia: [],
       parents: [],
@@ -185,14 +204,36 @@ export function ChoreTemplatesBar({
     });
   }
 
-  function handleStartEdit(template: ChoreTemplate) {
+  function handleApplyClick(tpl: TemplateWithDueDate) {
+    if (tpl.cadence === "once") {
+      setApplyingTemplate(tpl);
+      setApplyDueDate(tpl.dueDate ?? "");
+      return;
+    }
+    onApplyTemplate(tpl);
+  }
+
+  function handleConfirmApply() {
+    if (!applyingTemplate) return;
+    onApplyTemplate(applyingTemplate, applyDueDate.trim() || undefined);
+    setApplyingTemplate(null);
+    setApplyDueDate("");
+  }
+
+  function handleStartEdit(template: TemplateWithDueDate) {
     const isCustom = customIdSet.has(template.id);
+    const parentAssignee = isParentAssignee(template.assigneeId, members);
     setEditingTemplate({
       ...template,
       id: isCustom ? template.id : `tpl-custom-${Date.now()}`,
-      streak: template.streak
-        ? { ...template.streak }
-        : { enabled: false, count: 0, targetDays: 7 },
+      dueDate: template.cadence === "once" ? template.dueDate ?? "" : undefined,
+      rewardType: parentAssignee ? "screen_time_min" : template.rewardType,
+      screenTimeMin: parentAssignee ? 0 : template.screenTimeMin,
+      moneyEur: parentAssignee ? 0 : template.moneyEur,
+      streak:
+        !parentAssignee && template.streak
+          ? { ...template.streak }
+          : { enabled: false, count: 0, targetDays: 7 },
     });
   }
 
@@ -201,28 +242,35 @@ export function ChoreTemplatesBar({
     const trimmedTitle = editingTemplate.title.trim();
     if (!trimmedTitle) return;
 
-    const isParentAssignee =
-      editingTemplate.assigneeId === "tom" || editingTemplate.assigneeId === "romina";
-
-    const streakEnabled = Boolean(editingTemplate.streak?.enabled);
+    const parentAssignee = isParentAssignee(editingTemplate.assigneeId, members);
+    const streakEnabled = !parentAssignee && Boolean(editingTemplate.streak?.enabled);
     const targetDays = Math.max(1, Math.round(Number(editingTemplate.streak?.targetDays) || 7));
+    const normalizedDueDate =
+      editingTemplate.cadence === "once" && editingTemplate.dueDate?.trim()
+        ? editingTemplate.dueDate.trim()
+        : undefined;
 
     onSaveCustomTemplate({
       ...editingTemplate,
       title: trimmedTitle,
       description: editingTemplate.description.trim(),
-      screenTimeMin: isParentAssignee
+      dueDate: normalizedDueDate,
+      screenTimeMin: parentAssignee
         ? 0
         : Math.max(0, Number(editingTemplate.screenTimeMin) || 0),
-      moneyEur: isParentAssignee
+      moneyEur: parentAssignee
         ? 0
         : Number(Math.max(0, Number(editingTemplate.moneyEur) || 0).toFixed(2)),
-      rewardType: isParentAssignee ? "screen_time_min" : editingTemplate.rewardType,
+      rewardType: parentAssignee ? "screen_time_min" : editingTemplate.rewardType,
       streak: {
         enabled: streakEnabled,
-        count: Math.max(0, Math.round(Number(editingTemplate.streak?.count) || 0)),
+        count: streakEnabled
+          ? Math.max(0, Math.round(Number(editingTemplate.streak?.count) || 0))
+          : 0,
         targetDays,
-        lastApprovedDate: editingTemplate.streak?.lastApprovedDate,
+        lastApprovedDate: streakEnabled
+          ? editingTemplate.streak?.lastApprovedDate
+          : undefined,
       },
     });
     setEditingTemplate(null);
@@ -238,6 +286,10 @@ export function ChoreTemplatesBar({
     }
     setConfirmDeleteId(null);
   }
+
+  const editingIsParentAssignee = editingTemplate
+    ? isParentAssignee(editingTemplate.assigneeId, members)
+    : false;
 
   return (
     <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
@@ -299,13 +351,16 @@ export function ChoreTemplatesBar({
                   <div className="divide-y divide-slate-800/70 border-t border-slate-800/80">
                     {group.items.map((tpl) => {
                       const isCustom = customIdSet.has(tpl.id);
+                      const parentAssignee = isParentAssignee(tpl.assigneeId, members);
                       const canRemove = Boolean(
                         onDeleteTemplate ||
                           (isCustom && onDeleteCustomTemplate) ||
                           onHideTemplate
                       );
                       const assigneeLabel = memberNameById.get(tpl.assigneeId) ?? tpl.assigneeId;
-                      const streakBadge = formatStreakBadge(tpl);
+                      const streakBadge = formatStreakBadge(tpl, parentAssignee);
+                      const dueBadge =
+                        tpl.cadence === "once" ? formatDueDateBadge(tpl.dueDate) : null;
                       const isConfirmingDelete = confirmDeleteId === tpl.id;
 
                       return (
@@ -324,6 +379,11 @@ export function ChoreTemplatesBar({
                               <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-400">
                                 {CADENCE_LABEL[tpl.cadence]}
                               </span>
+                              {dueBadge && (
+                                <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-300">
+                                  {dueBadge}
+                                </span>
+                              )}
                               {streakBadge && (
                                 <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
                                   {streakBadge}
@@ -339,14 +399,14 @@ export function ChoreTemplatesBar({
                               <p className="text-xs text-slate-400">{tpl.description}</p>
                             )}
                             <p className="text-[11px] text-slate-500">
-                              Zuweisung: {assigneeLabel} · {formatReward(tpl)}
+                              Zuweisung: {assigneeLabel} · {formatReward(tpl, parentAssignee)}
                             </p>
                           </div>
 
                           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => onApplyTemplate(tpl)}
+                              onClick={() => handleApplyClick(tpl)}
                               className="rounded bg-emerald-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
                             >
                               Übernehmen
@@ -398,6 +458,73 @@ export function ChoreTemplatesBar({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {applyingTemplate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
+          <div className="w-full max-w-md space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-100">
+                Deadline für einmalige Aufgabe
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setApplyingTemplate(null);
+                  setApplyDueDate("");
+                }}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                Schließen
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-400">
+              Vorlage: <span className="font-medium text-slate-200">{applyingTemplate.title}</span>
+            </p>
+
+            <label className="block space-y-1 text-sm">
+              <span className="text-xs text-slate-300">Deadline (optional)</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="date"
+                  value={applyDueDate}
+                  onChange={(e) => setApplyDueDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+                {applyDueDate && (
+                  <button
+                    type="button"
+                    onClick={() => setApplyDueDate("")}
+                    className="shrink-0 rounded-lg border border-slate-700 px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800"
+                  >
+                    Leeren
+                  </button>
+                )}
+              </div>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setApplyingTemplate(null);
+                  setApplyDueDate("");
+                }}
+                className="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmApply}
+                className="rounded bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                Aufgabe anlegen
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -467,12 +594,14 @@ export function ChoreTemplatesBar({
                   <span className="text-xs text-slate-300">Kadenz</span>
                   <select
                     value={editingTemplate.cadence}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextCadence = e.target.value as Cadence;
                       setEditingTemplate({
                         ...editingTemplate,
-                        cadence: e.target.value as Cadence,
-                      })
-                    }
+                        cadence: nextCadence,
+                        dueDate: nextCadence === "once" ? editingTemplate.dueDate ?? "" : undefined,
+                      });
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
                   >
                     <option value="once">Einmalig</option>
@@ -486,12 +615,20 @@ export function ChoreTemplatesBar({
                   <span className="text-xs text-slate-300">Zuweisung</span>
                   <select
                     value={editingTemplate.assigneeId}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextAssigneeId = e.target.value;
+                      const nextIsParent = isParentAssignee(nextAssigneeId, members);
                       setEditingTemplate({
                         ...editingTemplate,
-                        assigneeId: e.target.value,
-                      })
-                    }
+                        assigneeId: nextAssigneeId,
+                        rewardType: nextIsParent ? "screen_time_min" : editingTemplate.rewardType,
+                        screenTimeMin: nextIsParent ? 0 : editingTemplate.screenTimeMin,
+                        moneyEur: nextIsParent ? 0 : editingTemplate.moneyEur,
+                        streak: nextIsParent
+                          ? { enabled: false, count: 0, targetDays: 7 }
+                          : editingTemplate.streak,
+                      });
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
                   >
                     {members.map((m) => (
@@ -504,105 +641,143 @@ export function ChoreTemplatesBar({
                 </label>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              {editingTemplate.cadence === "once" && (
                 <label className="block space-y-1">
-                  <span className="text-xs text-slate-300">Belohnungstyp</span>
-                  <select
-                    value={editingTemplate.rewardType}
-                    onChange={(e) =>
-                      setEditingTemplate({
-                        ...editingTemplate,
-                        rewardType: e.target.value as RewardType,
-                      })
-                    }
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
-                  >
-                    <option value="screen_time_min">Spielzeit (Min.)</option>
-                    <option value="money_eur">Bonus-Geld (€)</option>
-                    <option value="both">Beides</option>
-                  </select>
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-xs text-slate-300">Minuten</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={editingTemplate.screenTimeMin}
-                    onChange={(e) =>
-                      setEditingTemplate({
-                        ...editingTemplate,
-                        screenTimeMin: Number(e.target.value),
-                      })
-                    }
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-xs text-slate-300">Euro</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.5"
-                    value={editingTemplate.moneyEur}
-                    onChange={(e) =>
-                      setEditingTemplate({
-                        ...editingTemplate,
-                        moneyEur: Number(e.target.value),
-                      })
-                    }
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-                  />
-                </label>
-              </div>
-
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <label className="flex items-center gap-2 text-xs text-slate-200">
+                  <span className="text-xs text-slate-300">Standard-Deadline (optional)</span>
+                  <div className="flex items-center gap-2">
                     <input
-                      type="checkbox"
-                      checked={Boolean(editingTemplate.streak?.enabled)}
+                      type="date"
+                      value={editingTemplate.dueDate ?? ""}
                       onChange={(e) =>
                         setEditingTemplate({
                           ...editingTemplate,
-                          streak: {
-                            enabled: e.target.checked,
-                            count: editingTemplate.streak?.count ?? 0,
-                            targetDays: editingTemplate.streak?.targetDays ?? 7,
-                            lastApprovedDate: editingTemplate.streak?.lastApprovedDate,
-                          },
+                          dueDate: e.target.value,
                         })
                       }
-                      className="h-4 w-4 rounded border-slate-700 bg-slate-900"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
                     />
-                    <span>Streak aktivieren</span>
-                  </label>
+                    {editingTemplate.dueDate && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingTemplate({ ...editingTemplate, dueDate: "" })
+                        }
+                        className="shrink-0 rounded-lg border border-slate-700 px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800"
+                      >
+                        Leeren
+                      </button>
+                    )}
+                  </div>
+                </label>
+              )}
 
-                  {editingTemplate.streak?.enabled && (
-                    <label className="flex items-center gap-2 text-xs text-slate-300">
-                      <span>Ziel (Tage):</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={365}
-                        value={editingTemplate.streak.targetDays ?? 7}
+              {editingIsParentAssignee ? (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-400">
+                  Eltern-Vorlagen haben keine Belohnung und keinen Streak.
+                </div>
+              ) : (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs text-slate-300">Belohnungstyp</span>
+                      <select
+                        value={editingTemplate.rewardType}
                         onChange={(e) =>
                           setEditingTemplate({
                             ...editingTemplate,
-                            streak: {
-                              ...editingTemplate.streak!,
-                              enabled: true,
-                              targetDays: Math.max(1, Number(e.target.value) || 7),
-                            },
+                            rewardType: e.target.value as RewardType,
                           })
                         }
-                        className="w-20 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
+                      >
+                        <option value="screen_time_min">Spielzeit (Min.)</option>
+                        <option value="money_eur">Bonus-Geld (€)</option>
+                        <option value="both">Beides</option>
+                      </select>
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-xs text-slate-300">Minuten</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={editingTemplate.screenTimeMin}
+                        onChange={(e) =>
+                          setEditingTemplate({
+                            ...editingTemplate,
+                            screenTimeMin: Number(e.target.value),
+                          })
+                        }
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
                       />
                     </label>
-                  )}
-                </div>
-              </div>
+
+                    <label className="block space-y-1">
+                      <span className="text-xs text-slate-300">Euro</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        value={editingTemplate.moneyEur}
+                        onChange={(e) =>
+                          setEditingTemplate({
+                            ...editingTemplate,
+                            moneyEur: Number(e.target.value),
+                          })
+                        }
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label className="flex items-center gap-2 text-xs text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingTemplate.streak?.enabled)}
+                          onChange={(e) =>
+                            setEditingTemplate({
+                              ...editingTemplate,
+                              streak: {
+                                enabled: e.target.checked,
+                                count: editingTemplate.streak?.count ?? 0,
+                                targetDays: editingTemplate.streak?.targetDays ?? 7,
+                                lastApprovedDate: editingTemplate.streak?.lastApprovedDate,
+                              },
+                            })
+                          }
+                          className="h-4 w-4 rounded border-slate-700 bg-slate-900"
+                        />
+                        <span>Streak aktivieren</span>
+                      </label>
+
+                      {editingTemplate.streak?.enabled && (
+                        <label className="flex items-center gap-2 text-xs text-slate-300">
+                          <span>Ziel (Tage):</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={365}
+                            value={editingTemplate.streak.targetDays ?? 7}
+                            onChange={(e) =>
+                              setEditingTemplate({
+                                ...editingTemplate,
+                                streak: {
+                                  ...editingTemplate.streak!,
+                                  enabled: true,
+                                  targetDays: Math.max(1, Number(e.target.value) || 7),
+                                },
+                              })
+                            }
+                            className="w-20 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

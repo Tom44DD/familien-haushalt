@@ -13,6 +13,8 @@ export type RedemptionStatus = "requested" | "fulfilled" | "rejected";
 
 export type ActivityCategory = "task" | "reward" | "system";
 
+export type StreakScheduleMode = "daily" | "weekdays";
+
 export interface ActivityLogEntry {
   id: string;
   timestamp: string;
@@ -39,6 +41,10 @@ export interface TaskStreakConfig {
   count: number;
   targetDays: number;
   lastApprovedDate?: string;
+  scheduleMode?: StreakScheduleMode;
+  paused?: boolean;
+  pauseReason?: string;
+  pausedAt?: string;
 }
 
 export interface StreakMilestoneReward {
@@ -58,6 +64,10 @@ export interface StreakGoal {
   milestones?: number[];
   claimedMilestones?: number[];
   milestoneRewards?: Record<number, StreakMilestoneReward>;
+  scheduleMode?: StreakScheduleMode;
+  paused?: boolean;
+  pauseReason?: string;
+  pausedAt?: string;
 }
 
 export interface ChoreTask {
@@ -65,6 +75,7 @@ export interface ChoreTask {
   title: string;
   description: string;
   cadence: Cadence;
+  dueDate?: string;
   assigneeId: string | "any";
   rewardType: RewardType;
   screenTimeMin: number;
@@ -113,4 +124,8 @@ export interface HouseholdState {
   wishGoals?: WishGoal[];
   wishGoal?: WishGoal | null;
   streakGoals?: StreakGoal[];
+  streakPaused?: boolean;
+  streakPauseReason?: string;
+  streakPausedAt?: string;
+  streakScheduleMode?: StreakScheduleMode;
 }

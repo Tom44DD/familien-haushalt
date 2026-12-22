@@ -10,9 +10,11 @@ import type {
   HouseholdState,
   RewardType,
   StreakGoal,
+  StreakScheduleMode,
   TaskStreakConfig,
   WishGoal,
 } from "@/types/household";
+import { appendActivityLog } from "@/lib/activityLog";
 import {
   applyDeleteRedemption,
   applyFulfillRedemption,
@@ -61,6 +63,10 @@ type StreakGoalInput = Omit<StreakGoal, "id"> & {
   milestones?: number[];
   claimedMilestones?: number[];
   milestoneRewards?: Record<number, StreakMilestoneReward>;
+  scheduleMode?: StreakScheduleMode;
+  paused?: boolean;
+  pauseReason?: string;
+  pausedAt?: string;
 };
 
 type PushNotifyPayload =
@@ -81,6 +87,16 @@ type PushNotifyPayload =
       assignedBy: string;
     };
 
+const PARENT_MEMBER_IDS = new Set(["tom", "romina"]);
+
+function isParentAssigneeId(
+  assigneeId: string,
+  members: FamilyMember[]
+): boolean {
+  if (PARENT_MEMBER_IDS.has(assigneeId)) return true;
+  return members.some((m) => m.id === assigneeId && m.role === "parent");
+}
+
 function notifyPush(payload: PushNotifyPayload) {
   if (typeof window === "undefined") return;
   void fetch("/api/push/notify", {
@@ -95,6 +111,12 @@ function normalizeStreakRewardType(
   value: RewardType | string | undefined
 ): StreakRewardType {
   return value === "money_eur" ? "money_eur" : "screen_time_min";
+}
+
+function normalizeScheduleMode(
+  value: StreakScheduleMode | string | undefined
+): StreakScheduleMode {
+  return value === "weekdays" ? "weekdays" : "daily";
 }
 
 function normalizeMilestoneRewardsMap(
@@ -128,6 +150,7 @@ type UseHouseholdActionsParams = {
 
 export function useHouseholdActions({
   state,
+  members,
   childMember,
   activeUser,
   isParent,
@@ -201,7 +224,11 @@ export function useHouseholdActions({
     (goal: StreakGoalInput) =>
       runParent((prev, now) => {
         const rewardType = normalizeStreakRewardType(goal.rewardType);
-        return applySaveStreakGoal(
+        const scheduleMode = normalizeScheduleMode(
+          goal.scheduleMode ?? prev.streakScheduleMode
+        );
+        const isPaused = Boolean(goal.paused);
+        const saved = applySaveStreakGoal(
           prev,
           actor,
           {
@@ -211,9 +238,120 @@ export function useHouseholdActions({
               goal.milestoneRewards,
               rewardType
             ),
+            scheduleMode,
+            paused: isPaused,
+            pauseReason: isPaused
+              ? goal.pauseReason?.trim() || "Pausiert"
+              : undefined,
+            pausedAt: isPaused ? goal.pausedAt ?? now : undefined,
           },
           now
         );
+
+        const targetId = goal.id;
+        const updatedGoals = (saved.streakGoals ?? []).map((g) => {
+          if (targetId && g.id !== targetId) return g;
+          if (!targetId && g.title !== goal.title.trim()) return g;
+          return {
+            ...g,
+            scheduleMode,
+            paused: isPaused,
+            pauseReason: isPaused
+              ? goal.pauseReason?.trim() || "Pausiert"
+              : undefined,
+            pausedAt: isPaused ? goal.pausedAt ?? now : undefined,
+          };
+        });
+
+        return {
+          ...saved,
+          streakGoals: updatedGoals,
+        };
+      }),
+    [actor, runParent]
+  );
+
+  const toggleGlobalStreakPause = useCallback(
+    (paused: boolean, reason?: string) =>
+      runParent((prev, now) => {
+        const cleanedReason = paused ? reason?.trim() || "Urlaub" : undefined;
+        const updatedGoals = (prev.streakGoals ?? []).map((g) => ({
+          ...g,
+          paused,
+          pauseReason: paused ? cleanedReason : undefined,
+          pausedAt: paused ? now : undefined,
+        }));
+
+        const updatedTasks = prev.tasks.map((t) =>
+          t.streak?.enabled
+            ? {
+                ...t,
+                streak: {
+                  ...t.streak,
+                  paused,
+                  pauseReason: paused ? cleanedReason : undefined,
+                  pausedAt: paused ? now : undefined,
+                },
+              }
+            : t
+        );
+
+        return {
+          ...prev,
+          streakPaused: paused,
+          streakPauseReason: cleanedReason,
+          streakPausedAt: paused ? now : undefined,
+          streakGoals: updatedGoals,
+          tasks: updatedTasks,
+          activityLog: appendActivityLog(prev.activityLog, {
+            actorId: actor.id,
+            actorName: actor.name,
+            category: "system",
+            message: paused
+              ? `Streaks pausiert (${cleanedReason}).`
+              : "Streak-Pause beendet – Zähler läuft wieder.",
+          }),
+        };
+      }),
+    [actor, runParent]
+  );
+
+  const changeGlobalStreakScheduleMode = useCallback(
+    (mode: StreakScheduleMode) =>
+      runParent((prev, now) => {
+        const normalized = normalizeScheduleMode(mode);
+        const updatedGoals = (prev.streakGoals ?? []).map((g) => ({
+          ...g,
+          scheduleMode: normalized,
+        }));
+
+        const updatedTasks = prev.tasks.map((t) =>
+          t.streak?.enabled
+            ? {
+                ...t,
+                streak: {
+                  ...t.streak,
+                  scheduleMode: normalized,
+                },
+              }
+            : t
+        );
+
+        return {
+          ...prev,
+          streakScheduleMode: normalized,
+          streakGoals: updatedGoals,
+          tasks: updatedTasks,
+          activityLog: appendActivityLog(prev.activityLog, {
+            actorId: actor.id,
+            actorName: actor.name,
+            category: "system",
+            message:
+              normalized === "weekdays"
+                ? "Streak-Rhythmus auf Montag–Freitag (Wochenende frei) umgestellt."
+                : "Streak-Rhythmus auf Täglich (Mo–So) umgestellt.",
+          }),
+        };
       }),
     [actor, runParent]
   );
@@ -280,8 +418,20 @@ export function useHouseholdActions({
     (input: CreateTaskInput & { streak?: TaskStreakConfig }) => {
       if (!isParent) return;
       const now = new Date().toISOString();
+      const parentAssignee = isParentAssigneeId(input.assigneeId, members);
+      const sanitizedInput: CreateTaskInput & { streak?: TaskStreakConfig } =
+        parentAssignee
+          ? {
+              ...input,
+              rewardType: "screen_time_min",
+              screenTimeMin: 0,
+              moneyEur: 0,
+              streak: undefined,
+            }
+          : input;
+
       void commitState((prev) =>
-        applyCreateTask(prev, actor, input, resolveTemplateArea, now)
+        applyCreateTask(prev, actor, sanitizedInput, resolveTemplateArea, now)
       );
 
       if (input.assigneeId !== "any") {
@@ -293,25 +443,47 @@ export function useHouseholdActions({
         });
       }
     },
-    [activeUser.name, actor, commitState, isParent, resolveTemplateArea]
+    [
+      activeUser.name,
+      actor,
+      commitState,
+      isParent,
+      members,
+      resolveTemplateArea,
+    ]
   );
 
   const applyTemplate = useCallback(
-    (template: ChoreTemplate) => {
+    (
+      template: ChoreTemplate & { dueDate?: string },
+      dueDateOverride?: string
+    ) => {
       if (!isParent) return;
 
+      const parentAssignee = isParentAssigneeId(template.assigneeId, members);
       const targetDays = Math.max(1, Number(template.streak?.targetDays) || 7);
-      const streakConfig: TaskStreakConfig | undefined = template.streak
-        ? {
-            enabled: Boolean(template.streak.enabled),
-            count: Number(template.streak.count) || 0,
-            targetDays,
-            lastApprovedDate: template.streak.lastApprovedDate,
-          }
-        : undefined;
+      const streakConfig: TaskStreakConfig | undefined =
+        !parentAssignee && template.streak
+          ? {
+              enabled: Boolean(template.streak.enabled),
+              count: Number(template.streak.count) || 0,
+              targetDays,
+              lastApprovedDate: template.streak.lastApprovedDate,
+              scheduleMode: template.streak.scheduleMode,
+              paused: template.streak.paused,
+              pauseReason: template.streak.pauseReason,
+              pausedAt: template.streak.pausedAt,
+            }
+          : undefined;
+
+      const resolvedDueDate =
+        template.cadence === "once"
+          ? (dueDateOverride ?? template.dueDate)?.trim() || undefined
+          : undefined;
 
       const now = new Date().toISOString();
       const shouldCreateGoal =
+        !parentAssignee &&
         Boolean(template.streak?.enabled) &&
         Boolean(childMember) &&
         template.assigneeId === childMember?.id;
@@ -324,10 +496,11 @@ export function useHouseholdActions({
             title: template.title,
             description: template.description,
             cadence: template.cadence,
+            dueDate: resolvedDueDate,
             assigneeId: template.assigneeId,
-            rewardType: template.rewardType,
-            screenTimeMin: template.screenTimeMin,
-            moneyEur: template.moneyEur,
+            rewardType: parentAssignee ? "screen_time_min" : template.rewardType,
+            screenTimeMin: parentAssignee ? 0 : template.screenTimeMin,
+            moneyEur: parentAssignee ? 0 : template.moneyEur,
             saveAsTemplate: false,
             streak: streakConfig,
           },
@@ -364,6 +537,10 @@ export function useHouseholdActions({
           active: true,
           milestones: [7, 14, 30],
           claimedMilestones: [],
+          scheduleMode:
+            streakConfig?.scheduleMode ?? prev.streakScheduleMode ?? "daily",
+          paused: streakConfig?.paused ?? prev.streakPaused ?? false,
+          pauseReason: streakConfig?.pauseReason ?? prev.streakPauseReason,
         };
 
         return applySaveStreakGoal(nextAfterTask, actor, goalPayload, now);
@@ -384,6 +561,7 @@ export function useHouseholdActions({
       childMember,
       commitState,
       isParent,
+      members,
       resolveTemplateArea,
     ]
   );
@@ -425,6 +603,7 @@ export function useHouseholdActions({
         title: string;
         description: string;
         cadence: Cadence;
+        dueDate?: string;
         assigneeId: string;
         rewardType: RewardType;
         screenTimeMin: number;
@@ -439,9 +618,19 @@ export function useHouseholdActions({
       const shouldNotifyAssignee =
         patch.assigneeId !== "any" &&
         existingTask?.assigneeId !== patch.assigneeId;
+      const parentAssignee = isParentAssigneeId(patch.assigneeId, members);
+      const sanitizedPatch = parentAssignee
+        ? {
+            ...patch,
+            rewardType: "screen_time_min" as RewardType,
+            screenTimeMin: 0,
+            moneyEur: 0,
+            streak: undefined,
+          }
+        : patch;
 
       void commitState((prev) =>
-        applyUpdateTask(prev, actor, taskId, patch, now)
+        applyUpdateTask(prev, actor, taskId, sanitizedPatch, now)
       );
 
       if (shouldNotifyAssignee) {
@@ -455,7 +644,7 @@ export function useHouseholdActions({
 
       onCloseEditModal();
     },
-    [activeUser.name, actor, commitState, isParent, onCloseEditModal]
+    [activeUser.name, actor, commitState, isParent, members, onCloseEditModal]
   );
 
   const deleteTask = useCallback(
@@ -574,6 +763,8 @@ export function useHouseholdActions({
     setActiveWishGoal,
     deleteWishGoal,
     saveStreakGoal,
+    toggleGlobalStreakPause,
+    changeGlobalStreakScheduleMode,
     deleteStreakGoal,
     claimStreakGoalBonus,
     claimStreakMilestoneBonus,

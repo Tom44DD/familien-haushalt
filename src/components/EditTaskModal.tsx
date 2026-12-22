@@ -18,6 +18,7 @@ type EditTaskModalProps = {
       title: string;
       description: string;
       cadence: Cadence;
+      dueDate?: string;
       assigneeId: string;
       rewardType: RewardType;
       screenTimeMin: number;
@@ -70,6 +71,9 @@ export function EditTaskModal({
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
   const [cadence, setCadence] = useState<Cadence>(task.cadence);
+  const [dueDate, setDueDate] = useState<string>(
+    task.cadence === "once" ? task.dueDate ?? "" : ""
+  );
   const [assigneeId, setAssigneeId] = useState(task.assigneeId);
   const [rewardType, setRewardType] = useState<RewardType>(
     initialIsParent ? "screen_time_min" : task.rewardType
@@ -90,6 +94,13 @@ export function EditTaskModal({
 
   const selectedMember = members.find((m) => m.id === assigneeId);
   const isParentAssignee = selectedMember?.role === "parent";
+
+  function handleCadenceChange(nextCadence: Cadence) {
+    setCadence(nextCadence);
+    if (nextCadence !== "once") {
+      setDueDate("");
+    }
+  }
 
   function handleAssigneeChange(nextAssigneeId: string) {
     setAssigneeId(nextAssigneeId);
@@ -140,6 +151,7 @@ export function EditTaskModal({
       title: trimmedTitle,
       description: description.trim(),
       cadence,
+      dueDate: cadence === "once" && dueDate.trim() ? dueDate.trim() : undefined,
       assigneeId,
       ...rewards,
       ...(nextStreak ? { streak: nextStreak } : {}),
@@ -196,7 +208,7 @@ export function EditTaskModal({
               <select
                 id="edit-task-cadence"
                 value={cadence}
-                onChange={(e) => setCadence(e.target.value as Cadence)}
+                onChange={(e) => handleCadenceChange(e.target.value as Cadence)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
               >
                 <option value="daily">Täglich</option>
@@ -225,6 +237,32 @@ export function EditTaskModal({
               </select>
             </div>
           </div>
+
+          {cadence === "once" && (
+            <div className="space-y-1">
+              <label htmlFor="edit-task-due-date" className="block text-xs text-slate-300">
+                Deadline (optional)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="edit-task-due-date"
+                  type="date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
+                />
+                {dueDate && (
+                  <button
+                    type="button"
+                    onClick={() => setDueDate("")}
+                    className="shrink-0 rounded-lg border border-slate-700 px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800"
+                  >
+                    Leeren
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {isParentAssignee ? (
             <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-400">

@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { Cadence, RewardType, TaskStreakConfig } from "@/types/household";
+import { Cadence, RewardType, StreakScheduleMode, TaskStreakConfig } from "@/types/household";
 
 export type CreateTaskInput = {
   title: string;
   description: string;
   cadence: Cadence;
+  dueDate?: string;
   assigneeId: string;
   rewardType: RewardType;
   screenTimeMin: number;
@@ -27,6 +28,7 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [cadence, setCadence] = useState<Cadence>("weekly");
+  const [dueDate, setDueDate] = useState<string>("");
   const [assigneeId, setAssigneeId] = useState<string>("mia");
   const [rewardType, setRewardType] = useState<RewardType>("screen_time_min");
   const [screenTimeMin, setScreenTimeMin] = useState<number>(15);
@@ -35,8 +37,17 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
   const [templateArea, setTemplateArea] = useState<string>("Sonstiges");
   const [streakEnabled, setStreakEnabled] = useState(false);
   const [streakTargetDays, setStreakTargetDays] = useState<number>(7);
+  const [streakScheduleMode, setStreakScheduleMode] =
+    useState<StreakScheduleMode>("daily");
 
   const isParentAssignee = PARENT_ASSIGNEES.has(assigneeId);
+
+  function handleCadenceChange(nextCadence: Cadence) {
+    setCadence(nextCadence);
+    if (nextCadence !== "once") {
+      setDueDate("");
+    }
+  }
 
   function handleAssigneeChange(nextAssigneeId: string) {
     setAssigneeId(nextAssigneeId);
@@ -71,6 +82,7 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
       title: trimmedTitle,
       description: description.trim(),
       cadence,
+      dueDate: cadence === "once" && dueDate ? dueDate : undefined,
       assigneeId,
       rewardType: isParentAssignee ? "screen_time_min" : rewardType,
       screenTimeMin: safeMin,
@@ -83,6 +95,8 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
               enabled: true,
               count: 0,
               targetDays: safeTargetDays,
+              scheduleMode: streakScheduleMode,
+              paused: false,
             },
           }
         : {}),
@@ -90,9 +104,11 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
 
     setTitle("");
     setDescription("");
+    setDueDate("");
     setSaveAsTemplate(false);
     setStreakEnabled(false);
     setStreakTargetDays(7);
+    setStreakScheduleMode("daily");
   }
 
   return (
@@ -119,7 +135,7 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
         />
         <select
           value={cadence}
-          onChange={(e) => setCadence(e.target.value as Cadence)}
+          onChange={(e) => handleCadenceChange(e.target.value as Cadence)}
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
         >
           <option value="daily">Täglich</option>
@@ -137,6 +153,18 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
           <option value="tom">Tom (ohne Konto)</option>
           <option value="romina">Romina (ohne Konto)</option>
         </select>
+
+        {cadence === "once" && (
+          <label className="flex flex-col gap-1 text-xs text-slate-300 sm:col-span-2">
+            <span>Deadline (optional)</span>
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+            />
+          </label>
+        )}
 
         {isParentAssignee ? (
           <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-400 sm:col-span-2">
@@ -190,17 +218,33 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
           </label>
 
           {streakEnabled && (
-            <label className="flex items-center gap-2 text-xs text-slate-300">
-              <span>Ziel (Tage):</span>
-              <input
-                type="number"
-                min={1}
-                max={365}
-                value={streakTargetDays}
-                onChange={(e) => setStreakTargetDays(Number(e.target.value))}
-                className="w-20 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
-              />
-            </label>
+            <>
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <span>Ziel (Tage):</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={streakTargetDays}
+                  onChange={(e) => setStreakTargetDays(Number(e.target.value))}
+                  className="w-20 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+                />
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <span>Rhythmus:</span>
+                <select
+                  value={streakScheduleMode}
+                  onChange={(e) =>
+                    setStreakScheduleMode(e.target.value as StreakScheduleMode)
+                  }
+                  className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+                >
+                  <option value="daily">Täglich (Mo–So)</option>
+                  <option value="weekdays">Mo–Fr</option>
+                </select>
+              </label>
+            </>
           )}
         </div>
       )}

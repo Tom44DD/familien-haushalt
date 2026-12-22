@@ -213,19 +213,36 @@ export default function HomePage() {
   useEffect(() => {
     if (!mounted) return;
 
-    const signature = state.tasks
-      .map((t) => `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}`)
-      .join("|");
+    const resetOptions = {
+      globalPaused: Boolean(state.streakPaused),
+      globalScheduleMode: state.streakScheduleMode ?? "daily",
+    };
+
+    const signature = [
+      state.streakPaused ? "1" : "0",
+      state.streakScheduleMode ?? "daily",
+      ...state.tasks.map(
+        (t) =>
+          `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}:${t.streak?.count ?? 0}:${t.streak?.paused ? 1 : 0}:${t.streak?.scheduleMode ?? ""}`
+      ),
+    ].join("|");
 
     if (autoResetSignatureRef.current === signature) return;
     autoResetSignatureRef.current = signature;
 
-    const { resetCount } = applyDueChoreResets(state.tasks);
+    const { resetCount } = applyDueChoreResets(
+      state.tasks,
+      new Date(),
+      resetOptions
+    );
     if (resetCount === 0) return;
 
     void Promise.resolve(
       commitState((prev) => {
-        const result = applyDueChoreResets(prev.tasks);
+        const result = applyDueChoreResets(prev.tasks, new Date(), {
+          globalPaused: Boolean(prev.streakPaused),
+          globalScheduleMode: prev.streakScheduleMode ?? "daily",
+        });
         if (result.resetCount === 0) return prev;
         return {
           ...prev,
@@ -243,7 +260,7 @@ export default function HomePage() {
         `${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
       );
     });
-  }, [mounted, state.tasks, commitState]);
+  }, [mounted, state.tasks, state.streakPaused, state.streakScheduleMode, commitState]);
 
   const activeUser: FamilyMember = useMemo(
     () =>
@@ -485,6 +502,11 @@ export default function HomePage() {
           streakGoals={state.streakGoals ?? []}
           tasks={state.tasks}
           isParent={isParent}
+          streakPaused={Boolean(state.streakPaused)}
+          streakPauseReason={state.streakPauseReason ?? ""}
+          streakScheduleMode={state.streakScheduleMode ?? "daily"}
+          onToggleGlobalPause={actions.toggleGlobalStreakPause}
+          onChangeGlobalScheduleMode={actions.changeGlobalStreakScheduleMode}
           onSaveGoal={actions.saveStreakGoal}
           onDeleteGoal={actions.deleteStreakGoal}
           onClaimBonus={actions.claimStreakGoalBonus}

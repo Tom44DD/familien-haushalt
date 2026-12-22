@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { Cadence, ChoreTask, HouseholdMember } from "@/types/household";
 
-type TaskSortMode = "default" | "open_for_all" | "name";
+type TaskSortMode = "default" | "due_date" | "open_for_all" | "name";
 
 type TaskListProps = {
   tasks: ChoreTask[];
@@ -39,6 +39,71 @@ const STATUS_BADGE: Record<ChoreTask["status"], { label: string; className: stri
   },
 };
 
+function getTodayIsoDate(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function normalizeDueDateKey(dueDate?: string): string | null {
+  if (!dueDate) return null;
+  const trimmed = dueDate.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  if (match) return match[1];
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString().slice(0, 10);
+}
+
+function getDueBadge(
+  task: ChoreTask,
+  todayKey: string
+): { label: string; className: string; isOverdue: boolean; rank: number } | null {
+  if (task.cadence !== "once") return null;
+  const key = normalizeDueDateKey(task.dueDate);
+  if (!key) return null;
+
+  const [y, m, d] = key.split("-");
+  const formatted = `${d}.${m}.${y}`;
+
+  if (task.status === "approved") {
+    return {
+      label: `Deadline: ${formatted}`,
+      className: "bg-slate-800/80 text-slate-400",
+      isOverdue: false,
+      rank: 3,
+    };
+  }
+
+  if (key < todayKey) {
+    return {
+      label: `Überfällig (${formatted})`,
+      className: "bg-rose-500/20 text-rose-300 border border-rose-500/30",
+      isOverdue: true,
+      rank: 0,
+    };
+  }
+
+  if (key === todayKey) {
+    return {
+      label: "Heute fällig",
+      className: "bg-amber-500/20 text-amber-300 border border-amber-500/30",
+      isOverdue: false,
+      rank: 1,
+    };
+  }
+
+  return {
+    label: `Bis ${formatted}`,
+    className: "bg-violet-500/15 text-violet-300",
+    isOverdue: false,
+    rank: 2,
+  };
+}
+
 function getStatusPriority(status: ChoreTask["status"]): number {
   if (status === "open") return 0;
   if (status === "pending_approval") return 1;
@@ -66,6 +131,7 @@ export function TaskList({
   onEditTask,
 }: TaskListProps) {
   const [sortMode, setSortMode] = useState<TaskSortMode>("default");
+  const todayKey = useMemo(() => getTodayIsoDate(), []);
 
   const memberMap = useMemo(
     () => new Map(members.map((m) => [m.id, m])),
@@ -94,6 +160,14 @@ export function TaskList({
         if (cadenceDiff !== 0) return cadenceDiff;
       }
 
+      if (sortMode === "due_date") {
+        const aKey = normalizeDueDateKey(a.dueDate);
+        const bKey = normalizeDueDateKey(b.dueDate);
+        if (aKey && bKey && aKey !== bKey) return aKey.localeCompare(bKey);
+        if (aKey && !bKey) return -1;
+        if (!aKey && bKey) return 1;
+      }
+
       if (sortMode === "open_for_all") {
         const allDiff = Number(isOpenForAll(b)) - Number(isOpenForAll(a));
         if (allDiff !== 0) return allDiff;
@@ -109,6 +183,12 @@ export function TaskList({
       }
 
       if (sortMode === "default") {
+        const aDue = getDueBadge(a, todayKey);
+        const bDue = getDueBadge(b, todayKey);
+        if (a.status === "open" && b.status === "open" && (aDue?.isOverdue || bDue?.isOverdue)) {
+          if (aDue?.isOverdue && !bDue?.isOverdue) return -1;
+          if (!aDue?.isOverdue && bDue?.isOverdue) return 1;
+        }
         const allDiff = Number(isOpenForAll(b)) - Number(isOpenForAll(a));
         if (allDiff !== 0) return allDiff;
       }
@@ -116,7 +196,7 @@ export function TaskList({
       return a.title.localeCompare(b.title, "de", { sensitivity: "base" });
     });
     return copy;
-  }, [tasks, sortMode, filterCadence]);
+  }, [tasks, sortMode, filterCadence, todayKey]);
 
   const groupedTasks = useMemo(() => {
     const order = filterCadence === "all" ? CADENCE_ORDER : [filterCadence];
@@ -131,6 +211,7 @@ export function TaskList({
 
   function renderTaskRow(task: ChoreTask) {
     const badge = STATUS_BADGE[task.status];
+    const dueBadge = getDueBadge(task, todayKey);
     const assignee = findMember(task.assigneeId);
     const isParentAssignee = assignee?.role === "parent";
     const openForAll = isOpenForAll(task);
@@ -150,7 +231,11 @@ export function TaskList({
     return (
       <li
         key={task.id}
-        className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 sm:flex-row sm:items-center"
+        className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center ${
+          dueBadge?.isOverdue && task.status === "open"
+            ? "border-rose-500/40 bg-rose-950/20"
+            : "border-slate-800 bg-slate-950/70"
+        }`}
       >
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -160,6 +245,13 @@ export function TaskList({
             >
               {badge.label}
             </span>
+            {dueBadge && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${dueBadge.className}`}
+              >
+                {dueBadge.label}
+              </span>
+            )}
             {openForAll && task.status === "open" && (
               <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
                 Für alle
@@ -260,7 +352,8 @@ export function TaskList({
             onChange={(e) => setSortMode(e.target.value as TaskSortMode)}
             className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
           >
-            <option value="default">Sortierung: Offen für alle + Name</option>
+            <option value="default">Sortierung: Überfällig + Offen für alle</option>
+            <option value="due_date">Sortierung: Deadline (früheste zuerst)</option>
             <option value="open_for_all">Sortierung: Offen für alle zuerst</option>
             <option value="name">Sortierung: Name (A–Z)</option>
           </select>

@@ -126,9 +126,9 @@ export function RewardCatalogBar({
   }
 
   return (
-    <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
+    <section className="space-y-3 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-sm font-semibold text-slate-100">Wunschkatalog</h2>
           <p className="text-xs text-slate-400">
             {canManage
@@ -141,7 +141,7 @@ export function RewardCatalogBar({
           <button
             type="button"
             onClick={openNew}
-            className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+            className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
           >
             + Neuer Eintrag
           </button>
@@ -192,7 +192,7 @@ export function RewardCatalogBar({
             onChange={(e) => setDescription(e.target.value)}
             className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 sm:col-span-3"
           />
-          <div className="flex items-center justify-between gap-2 sm:col-span-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-3">
             <span className="text-[11px] text-slate-400">
               {editingIsDefaultOverride
                 ? "Änderung überschreibt diese Voreinstellung direkt."
@@ -236,19 +236,23 @@ export function RewardCatalogBar({
           return (
             <div
               key={item.id}
-              className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3"
+              className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
             >
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <p className="truncate text-sm font-medium text-slate-100">{item.label}</p>
+                  <p className="break-words text-sm font-medium text-slate-100">
+                    {item.label}
+                  </p>
                   {isCustom && (
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                    <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
                       Angepasst
                     </span>
                   )}
                 </div>
                 {item.description && (
-                  <p className="truncate text-xs text-slate-400">{item.description}</p>
+                  <p className="break-words text-xs text-slate-400">
+                    {item.description}
+                  </p>
                 )}
                 <p className="text-xs text-slate-400">Kosten: {costText}</p>
               </div>
@@ -259,7 +263,7 @@ export function RewardCatalogBar({
                     type="button"
                     disabled={!canAfford}
                     onClick={() => onRequestReward(item)}
-                    className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="w-full shrink-0 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-2.5"
                   >
                     Anfragen
                   </button>
@@ -269,7 +273,7 @@ export function RewardCatalogBar({
                   <button
                     type="button"
                     onClick={() => openEdit(item)}
-                    className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500 hover:text-white"
+                    className="shrink-0 whitespace-nowrap rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500 hover:text-white"
                   >
                     Bearbeiten
                   </button>
@@ -279,7 +283,7 @@ export function RewardCatalogBar({
                   <button
                     type="button"
                     onClick={() => onDeleteCustomItem(item.id)}
-                    className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
+                    className="shrink-0 whitespace-nowrap rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
                   >
                     Löschen
                   </button>
@@ -289,7 +293,7 @@ export function RewardCatalogBar({
                   <button
                     type="button"
                     onClick={() => onHideDefaultItem(item.id)}
-                    className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
+                    className="shrink-0 whitespace-nowrap rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
                   >
                     Ausblenden
                   </button>

@@ -6,6 +6,7 @@ import type {
   FamilyMember,
   RewardType,
   StreakGoal,
+  StreakScheduleMode,
 } from "@/types/household";
 
 type StreakRewardType = Extract<RewardType, "screen_time_min" | "money_eur">;
@@ -20,6 +21,10 @@ type StreakGoalWithMilestones = StreakGoal & {
   milestones?: number[];
   claimedMilestones?: number[];
   milestoneRewards?: Record<number, StreakMilestoneReward>;
+  scheduleMode?: StreakScheduleMode;
+  paused?: boolean;
+  pauseReason?: string;
+  pausedAt?: string;
 };
 
 interface StreakGoalsCardProps {
@@ -27,6 +32,11 @@ interface StreakGoalsCardProps {
   streakGoals: StreakGoal[];
   tasks: ChoreTask[];
   isParent: boolean;
+  streakPaused?: boolean;
+  streakPauseReason?: string;
+  streakScheduleMode?: StreakScheduleMode;
+  onToggleGlobalPause?: (paused: boolean, reason?: string) => void;
+  onChangeGlobalScheduleMode?: (mode: StreakScheduleMode) => void;
   onSaveGoal: (
     goal: Omit<StreakGoal, "id"> & {
       id?: string;
@@ -34,6 +44,10 @@ interface StreakGoalsCardProps {
       milestones?: number[];
       claimedMilestones?: number[];
       milestoneRewards?: Record<number, StreakMilestoneReward>;
+      scheduleMode?: StreakScheduleMode;
+      paused?: boolean;
+      pauseReason?: string;
+      pausedAt?: string;
     }
   ) => void;
   onDeleteGoal: (goalId: string) => void;
@@ -47,6 +61,12 @@ function normalizeStreakRewardType(
   value: RewardType | string | undefined
 ): StreakRewardType {
   return value === "money_eur" ? "money_eur" : "screen_time_min";
+}
+
+function normalizeScheduleMode(
+  value: StreakScheduleMode | string | undefined
+): StreakScheduleMode {
+  return value === "weekdays" ? "weekdays" : "daily";
 }
 
 function formatBonus(rewardType: RewardType, amount: number): string {
@@ -101,6 +121,10 @@ export function StreakGoalsCard({
   streakGoals,
   tasks,
   isParent,
+  streakPaused = false,
+  streakPauseReason = "",
+  streakScheduleMode = "daily",
+  onToggleGlobalPause,
   onSaveGoal,
   onDeleteGoal,
   onClaimBonus,
@@ -115,6 +139,11 @@ export function StreakGoalsCard({
   >({});
   const [creating, setCreating] = useState(false);
 
+  const [pauseModalOpen, setPauseModalOpen] = useState(false);
+  const [pauseReasonInput, setPauseReasonInput] = useState<string>(
+    streakPauseReason || "Urlaub"
+  );
+
   const taskById = useMemo(() => {
     const map = new Map<string, ChoreTask>();
     for (const t of tasks) {
@@ -128,8 +157,9 @@ export function StreakGoalsCard({
       streakGoals.map((g) => ({
         ...g,
         rewardType: normalizeStreakRewardType(g.rewardType),
+        scheduleMode: normalizeScheduleMode(g.scheduleMode ?? streakScheduleMode),
       })),
-    [streakGoals]
+    [streakGoals, streakScheduleMode]
   );
 
   const draftMilestones = useMemo(() => {
@@ -178,6 +208,9 @@ export function StreakGoalsCard({
       active: true,
       milestones: DEFAULT_MILESTONES,
       claimedMilestones: [],
+      scheduleMode: streakScheduleMode,
+      paused: false,
+      pauseReason: "",
     };
     setEditingGoal(initial);
     setDraftRewards(
@@ -193,7 +226,14 @@ export function StreakGoalsCard({
         : DEFAULT_MILESTONES;
     const baseType = normalizeStreakRewardType(goal.rewardType);
     setMilestonesText(ms.join(", "));
-    setEditingGoal({ ...goal, rewardType: baseType, milestones: ms });
+    setEditingGoal({
+      ...goal,
+      rewardType: baseType,
+      milestones: ms,
+      scheduleMode: normalizeScheduleMode(goal.scheduleMode ?? streakScheduleMode),
+      paused: Boolean(goal.paused),
+      pauseReason: goal.pauseReason ?? "",
+    });
     setDraftRewards(
       buildRewardMap(ms, baseType, goal.rewardAmount, goal.milestoneRewards)
     );
@@ -221,6 +261,8 @@ export function StreakGoalsCard({
       rewardAmount,
       draftRewards
     );
+    const scheduleMode = normalizeScheduleMode(editingGoal.scheduleMode);
+    const isPaused = Boolean(editingGoal.paused);
 
     onSaveGoal({
       id: creating ? undefined : editingGoal.id || undefined,
@@ -234,33 +276,125 @@ export function StreakGoalsCard({
       milestones,
       claimedMilestones: editingGoal.claimedMilestones ?? [],
       milestoneRewards,
+      scheduleMode,
+      paused: isPaused,
+      pauseReason: isPaused
+        ? editingGoal.pauseReason?.trim() || "Pausiert"
+        : undefined,
+      pausedAt: isPaused
+        ? editingGoal.pausedAt ?? new Date().toISOString()
+        : undefined,
     });
     setEditingGoal(null);
     setCreating(false);
   }
 
+  function handleGlobalPauseButtonClick() {
+    if (!onToggleGlobalPause) return;
+    if (streakPaused) {
+      onToggleGlobalPause(false, undefined);
+      return;
+    }
+    setPauseReasonInput(streakPauseReason || "Urlaub");
+    setPauseModalOpen(true);
+  }
+
+  function confirmGlobalPause() {
+    if (!onToggleGlobalPause) return;
+    const cleanedReason = pauseReasonInput.trim() || "Urlaub";
+    onToggleGlobalPause(true, cleanedReason);
+    setPauseModalOpen(false);
+  }
+
+  function handleToggleGoalPause(goal: StreakGoalWithMilestones) {
+    const nextPaused = !Boolean(goal.paused);
+    onSaveGoal({
+      id: goal.id,
+      title: goal.title,
+      targetDays: goal.targetDays,
+      taskId: goal.taskId,
+      rewardType: goal.rewardType,
+      rewardAmount: goal.rewardAmount,
+      active: goal.active,
+      claimedAt: goal.claimedAt,
+      milestones: goal.milestones,
+      claimedMilestones: goal.claimedMilestones,
+      milestoneRewards: goal.milestoneRewards,
+      scheduleMode: normalizeScheduleMode(goal.scheduleMode ?? streakScheduleMode),
+      paused: nextPaused,
+      pauseReason: nextPaused
+        ? goal.pauseReason?.trim() || "Urlaub"
+        : undefined,
+      pausedAt: nextPaused ? new Date().toISOString() : undefined,
+    });
+  }
+
   return (
     <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-100">
-            Streak-Ziele für {child.name}
-          </h2>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-slate-100">
+              Streak-Ziele für {child.name}
+            </h2>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                streakScheduleMode === "weekdays"
+                  ? "bg-sky-500/15 text-sky-300"
+                  : "bg-slate-800 text-slate-300"
+              }`}
+            >
+              {streakScheduleMode === "weekdays"
+                ? "Mo–Fr (Wochenende frei)"
+                : "Täglich (Mo–So)"}
+            </span>
+            {streakPaused && (
+              <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                Pausiert{streakPauseReason ? `: ${streakPauseReason}` : ""}
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-400">
             Individuelle Boni pro Meilenstein – nach dem letzten Zyklus startet automatisch ein neuer Lauf.
           </p>
         </div>
 
         {isParent && (
-          <button
-            type="button"
-            onClick={openNewGoal}
-            className="rounded border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-          >
-            + Ziel anlegen
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onToggleGlobalPause && (
+              <button
+                type="button"
+                onClick={handleGlobalPauseButtonClick}
+                className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
+                  streakPaused
+                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                    : "border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                }`}
+              >
+                {streakPaused
+                  ? "Alle Streaks fortsetzen"
+                  : "Alle Streaks pausieren"}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={openNewGoal}
+              className="rounded border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              + Ziel anlegen
+            </button>
+          </div>
         )}
       </div>
+
+      {streakPaused && (
+        <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          Alle Streaks sind aktuell pausiert
+          {streakPauseReason ? ` (${streakPauseReason})` : ""}. Verpasste Tage
+          führen nicht zum Reset.
+        </div>
+      )}
 
       {goals.length === 0 ? (
         <p className="mt-3 text-xs text-slate-400">
@@ -273,6 +407,11 @@ export function StreakGoalsCard({
             const currentCount = linkedTask?.streak?.enabled
               ? linkedTask.streak.count
               : child.streakDays;
+
+            const goalMode = normalizeScheduleMode(
+              goal.scheduleMode ?? streakScheduleMode
+            );
+            const isGoalPaused = Boolean(streakPaused || goal.paused);
 
             const milestones = Array.from(
               new Set([
@@ -308,10 +447,23 @@ export function StreakGoalsCard({
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
                         Basis: {formatBonus(goal.rewardType, goal.rewardAmount)}
                       </span>
+                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-sky-300">
+                        {goalMode === "weekdays" ? "Mo–Fr" : "Täglich"}
+                      </span>
+                      {goal.paused && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] text-amber-300">
+                          Pause{goal.pauseReason ? `: ${goal.pauseReason}` : ""}
+                        </span>
+                      )}
                     </div>
                     {linkedTask && (
                       <p className="text-[11px] text-slate-500">
                         Verknüpft mit: {linkedTask.title}
+                      </p>
+                    )}
+                    {isGoalPaused && !streakPaused && (
+                      <p className="text-[11px] text-amber-300/90">
+                        Ziel pausiert – kein Reset bei Abwesenheit.
                       </p>
                     )}
                   </div>
@@ -328,6 +480,17 @@ export function StreakGoalsCard({
                     )}
                     {isParent && (
                       <>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleGoalPause(goal)}
+                          className={`rounded border px-2 py-1 text-xs ${
+                            goal.paused
+                              ? "border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15"
+                              : "border-amber-500/40 text-amber-200 hover:bg-amber-500/15"
+                          }`}
+                        >
+                          {goal.paused ? "Fortsetzen" : "Pausieren"}
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditGoal(goal)}
@@ -408,6 +571,58 @@ export function StreakGoalsCard({
         </div>
       )}
 
+      {pauseModalOpen && isParent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
+          <div className="w-full max-w-md space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-100">
+                Alle Streaks pausieren
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPauseModalOpen(false)}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                Schließen
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-400">
+              Solange die Pause aktiv ist, werden die Streaks von {child.name}
+              bei Abwesenheit (z. B. Urlaub oder Krankheit) nicht zurückgesetzt.
+            </p>
+
+            <label className="block space-y-1 text-sm">
+              <span className="text-xs text-slate-300">Grund / Notiz</span>
+              <input
+                type="text"
+                value={pauseReasonInput}
+                onChange={(e) => setPauseReasonInput(e.target.value)}
+                placeholder="z. B. Urlaub, Klassenfahrt, krank"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPauseModalOpen(false)}
+                className="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                onClick={confirmGlobalPause}
+                className="rounded bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+              >
+                Pause aktivieren
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {editingGoal && isParent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
           <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-5">
@@ -469,6 +684,63 @@ export function StreakGoalsCard({
                   />
                 </label>
               </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-300">Streak-Rhythmus</span>
+                  <select
+                    value={normalizeScheduleMode(editingGoal.scheduleMode)}
+                    onChange={(e) =>
+                      setEditingGoal({
+                        ...editingGoal,
+                        scheduleMode: normalizeScheduleMode(e.target.value),
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
+                  >
+                    <option value="daily">Täglich (Mo–So)</option>
+                    <option value="weekdays">Montag–Freitag (Wochenende frei)</option>
+                  </select>
+                </label>
+
+                <label className="flex items-end pb-1">
+                  <span className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingGoal.paused)}
+                      onChange={(e) =>
+                        setEditingGoal({
+                          ...editingGoal,
+                          paused: e.target.checked,
+                          pauseReason: e.target.checked
+                            ? editingGoal.pauseReason || "Urlaub"
+                            : "",
+                        })
+                      }
+                      className="rounded border-slate-600 bg-slate-900"
+                    />
+                    Ziel pausieren
+                  </span>
+                </label>
+              </div>
+
+              {editingGoal.paused && (
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-300">Pausengrund</span>
+                  <input
+                    type="text"
+                    value={editingGoal.pauseReason ?? ""}
+                    onChange={(e) =>
+                      setEditingGoal({
+                        ...editingGoal,
+                        pauseReason: e.target.value,
+                      })
+                    }
+                    placeholder="z. B. Urlaub, krank"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  />
+                </label>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block space-y-1">

@@ -1,6 +1,11 @@
-import { ChoreTask } from "@/types/household";
+import type { ChoreTask, StreakScheduleMode } from "@/types/household";
 
 const BERLIN_TZ = "Europe/Berlin";
+
+export interface StreakResetOptions {
+  globalPaused?: boolean;
+  globalScheduleMode?: StreakScheduleMode;
+}
 
 function getBerlinDateParts(isoOrDate: string | Date): {
   year: number;
@@ -61,9 +66,33 @@ function getPeriodKey(cadence: ChoreTask["cadence"], isoOrDate: string | Date): 
   return `${year}-${String(month).padStart(2, "0")}`;
 }
 
+export function isWeekendInBerlin(now: Date = new Date()): boolean {
+  const { weekdayMon0 } = getBerlinDateParts(now);
+  return weekdayMon0 >= 5; // 5 = Sa, 6 = So
+}
+
+export function shouldResetStreakForTask(
+  task: ChoreTask,
+  now: Date = new Date(),
+  options: StreakResetOptions = {}
+): boolean {
+  if (!task.streak?.enabled) return false;
+  if (options.globalPaused || task.streak.paused) return false;
+
+  const scheduleMode: StreakScheduleMode =
+    task.streak.scheduleMode ?? options.globalScheduleMode ?? "daily";
+
+  if (scheduleMode === "weekdays" && isWeekendInBerlin(now)) {
+    return false;
+  }
+
+  return true;
+}
+
 export function applyDueChoreResets(
   tasks: ChoreTask[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  options: StreakResetOptions = {}
 ): { tasks: ChoreTask[]; resetCount: number } {
   const nowIso = now.toISOString();
   let resetCount = 0;
@@ -81,6 +110,12 @@ export function applyDueChoreResets(
       return task;
     }
 
+    const isPaused = Boolean(options.globalPaused || task.streak?.paused);
+    const scheduleMode: StreakScheduleMode =
+      task.streak?.scheduleMode ?? options.globalScheduleMode ?? "daily";
+    const skipStreakReset =
+      isPaused || (scheduleMode === "weekdays" && isWeekendInBerlin(now));
+
     resetCount += 1;
     return {
       ...task,
@@ -88,6 +123,14 @@ export function applyDueChoreResets(
       completedById: undefined,
       approvedById: undefined,
       updatedAt: nowIso,
+      streak: task.streak
+        ? {
+            ...task.streak,
+            count: skipStreakReset ? task.streak.count : 0,
+            paused: isPaused ? true : task.streak.paused,
+            scheduleMode,
+          }
+        : undefined,
     };
   });
 

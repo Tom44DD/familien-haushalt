@@ -17,6 +17,15 @@ type CreateTaskInputWithArea = CreateTaskInput & {
   streak?: TaskStreakConfig;
 };
 
+function normalizeDueDate(
+  cadence: Cadence,
+  dueDate: string | undefined
+): string | undefined {
+  if (cadence !== "once") return undefined;
+  const trimmed = dueDate?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 function getTodayIsoDate(nowIso: string): string {
   return nowIso.slice(0, 10);
 }
@@ -222,12 +231,14 @@ export function applyCreateTask(
   const rewardType: RewardType = isParentAssignee
     ? "screen_time_min"
     : input.rewardType;
+  const dueDate = normalizeDueDate(input.cadence, input.dueDate);
 
   const newTask: ChoreTask & { streak?: TaskStreakConfig } = {
     id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: input.title.trim(),
     description: input.description.trim(),
     cadence: input.cadence,
+    ...(dueDate ? { dueDate } : {}),
     assigneeId: input.assigneeId,
     rewardType,
     screenTimeMin,
@@ -267,7 +278,9 @@ export function applyCreateTask(
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: `Neue Aufgabe „${newTask.title}“ erstellt.`,
+      message: `Neue Aufgabe „${newTask.title}“ erstellt${
+        dueDate ? ` (Deadline: ${dueDate})` : ""
+      }.`,
       timestamp: now,
     }),
   };
@@ -382,6 +395,7 @@ export function applyUpdateTask(
     title: string;
     description: string;
     cadence: Cadence;
+    dueDate?: string;
     assigneeId: string;
     rewardType: RewardType;
     screenTimeMin: number;
@@ -401,6 +415,7 @@ export function applyUpdateTask(
   const rewardType: RewardType = isParentAssignee
     ? "screen_time_min"
     : patch.rewardType;
+  const dueDate = normalizeDueDate(patch.cadence, patch.dueDate);
 
   return {
     ...prev,
@@ -411,6 +426,7 @@ export function applyUpdateTask(
         title: patch.title.trim(),
         description: patch.description.trim(),
         cadence: patch.cadence,
+        dueDate,
         assigneeId: patch.assigneeId,
         rewardType,
         screenTimeMin,
@@ -433,7 +449,9 @@ export function applyUpdateTask(
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: `Aufgabe „${patch.title.trim()}“ bearbeitet.`,
+      message: `Aufgabe „${patch.title.trim()}“ bearbeitet${
+        dueDate ? ` (Deadline: ${dueDate})` : ""
+      }.`,
       timestamp: now,
     }),
   };
