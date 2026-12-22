@@ -56,6 +56,20 @@ function getTaskStatusRank(status: ChoreTask["status"] | string): number {
   }
 }
 
+function getCadenceRank(cadence: Cadence): number {
+  switch (cadence) {
+    case "daily":
+      return 0;
+    case "weekly":
+      return 1;
+    case "monthly":
+      return 2;
+    case "once":
+    default:
+      return 3;
+  }
+}
+
 function isOpenForAllTask(task: ChoreTask): boolean {
   const candidate = task as ChoreTask & {
     openForAll?: boolean;
@@ -280,15 +294,16 @@ export default function HomePage() {
   );
 
   const visibleTasks = useMemo(() => {
-    const filtered = state.tasks.filter((t) => {
-      if (filterCadence !== "all" && t.cadence !== filterCadence) return false;
-      if (!isChildAccount) return true;
-      return t.assigneeId === activeUser.id || isOpenForAllTask(t);
-    });
+    const filtered = state.tasks.filter((t) =>
+      filterCadence === "all" ? true : t.cadence === filterCadence
+    );
 
     return [...filtered].sort((a, b) => {
       const rankDiff = getTaskStatusRank(a.status) - getTaskStatusRank(b.status);
       if (rankDiff !== 0) return rankDiff;
+
+      const cadenceDiff = getCadenceRank(a.cadence) - getCadenceRank(b.cadence);
+      if (cadenceDiff !== 0) return cadenceDiff;
 
       const openForAllDiff = Number(isOpenForAllTask(b)) - Number(isOpenForAllTask(a));
       if (openForAllDiff !== 0) return openForAllDiff;
@@ -297,7 +312,7 @@ export default function HomePage() {
         sensitivity: "base",
       });
     });
-  }, [state.tasks, filterCadence, isChildAccount, activeUser.id]);
+  }, [state.tasks, filterCadence]);
 
   const openForAllTasks = useMemo(
     () => visibleTasks.filter((t) => isOpenForAllTask(t)),

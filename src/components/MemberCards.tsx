@@ -1,6 +1,6 @@
 "use client";
 
-import { ChoreTask, HouseholdMember } from "@/types/household";
+import { Cadence, ChoreTask, HouseholdMember } from "@/types/household";
 
 interface MemberCardsProps {
   members: HouseholdMember[];
@@ -12,6 +12,15 @@ interface MemberCardsProps {
   onReopen?: (taskId: string) => void;
   onEditTask?: (task: ChoreTask) => void;
 }
+
+const CADENCE_ORDER: Cadence[] = ["daily", "weekly", "monthly", "once"];
+
+const CADENCE_LABELS: Record<Cadence, string> = {
+  daily: "Täglich",
+  weekly: "Wöchentlich",
+  monthly: "Monatlich",
+  once: "Einmalig",
+};
 
 const STATUS_LABEL: Record<ChoreTask["status"], { label: string; className: string }> = {
   open: { label: "Offen", className: "bg-slate-800 text-slate-200" },
@@ -29,6 +38,11 @@ function getStatusPriority(status: ChoreTask["status"]): number {
   if (status === "open") return 0;
   if (status === "pending_approval") return 1;
   return 2;
+}
+
+function getCadencePriority(cadence: Cadence): number {
+  const idx = CADENCE_ORDER.indexOf(cadence);
+  return idx === -1 ? CADENCE_ORDER.length : idx;
 }
 
 function formatEur(value: number): string {
@@ -56,8 +70,18 @@ export function MemberCards({
           .sort((a, b) => {
             const rankDiff = getStatusPriority(a.status) - getStatusPriority(b.status);
             if (rankDiff !== 0) return rankDiff;
+
+            const cadenceDiff = getCadencePriority(a.cadence) - getCadencePriority(b.cadence);
+            if (cadenceDiff !== 0) return cadenceDiff;
+
             return a.title.localeCompare(b.title, "de", { sensitivity: "base" });
           });
+
+        const groupedMemberTasks = CADENCE_ORDER.map((cadence) => ({
+          cadence,
+          label: CADENCE_LABELS[cadence],
+          items: memberTasks.filter((t) => t.cadence === cadence),
+        })).filter((group) => group.items.length > 0);
 
         const isActiveCard = activeUserId === m.id;
 
@@ -107,70 +131,86 @@ export function MemberCards({
                 {memberTasks.length === 0 ? (
                   <p className="text-xs text-slate-500">Keine zugewiesenen Aufgaben.</p>
                 ) : (
-                  <ul className="space-y-2">
-                    {memberTasks.map((task) => {
-                      const badge = STATUS_LABEL[task.status];
-                      return (
-                        <li
-                          key={task.id}
-                          className="rounded-lg border border-slate-800/90 bg-slate-950/70 p-2.5"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="text-xs font-medium text-slate-100">
-                              {task.title}
-                            </span>
-                            <span
-                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
-                            >
-                              {badge.label}
-                            </span>
-                          </div>
+                  <div className="space-y-3">
+                    {groupedMemberTasks.map((group) => (
+                      <div key={group.cadence} className="space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                            {group.label}
+                          </span>
+                          <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] text-slate-400">
+                            {group.items.length}
+                          </span>
+                          <div className="h-px flex-1 bg-slate-800/90" />
+                        </div>
 
-                          <div className="mt-2 flex flex-wrap gap-1.5">
-                            {task.status === "open" && onMarkCompleted && (
-                              <button
-                                type="button"
-                                onClick={() => onMarkCompleted(task.id)}
-                                className="rounded bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                        <ul className="space-y-2">
+                          {group.items.map((task) => {
+                            const badge = STATUS_LABEL[task.status];
+                            return (
+                              <li
+                                key={task.id}
+                                className="rounded-lg border border-slate-800/90 bg-slate-950/70 p-2.5"
                               >
-                                Erledigt
-                              </button>
-                            )}
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="text-xs font-medium text-slate-100">
+                                    {task.title}
+                                  </span>
+                                  <span
+                                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                </div>
 
-                            {isParent && task.status === "pending_approval" && onApprove && (
-                              <button
-                                type="button"
-                                onClick={() => onApprove(task.id)}
-                                className="rounded bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
-                              >
-                                Freigeben
-                              </button>
-                            )}
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                  {task.status === "open" && onMarkCompleted && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onMarkCompleted(task.id)}
+                                      className="rounded bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                                    >
+                                      Erledigt
+                                    </button>
+                                  )}
 
-                            {isParent && task.status !== "open" && onReopen && (
-                              <button
-                                type="button"
-                                onClick={() => onReopen(task.id)}
-                                className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                              >
-                                Neu öffnen
-                              </button>
-                            )}
+                                  {isParent && task.status === "pending_approval" && onApprove && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onApprove(task.id)}
+                                      className="rounded bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
+                                    >
+                                      Freigeben
+                                    </button>
+                                  )}
 
-                            {isParent && onEditTask && (
-                              <button
-                                type="button"
-                                onClick={() => onEditTask(task)}
-                                className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
-                              >
-                                Bearbeiten
-                              </button>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                                  {isParent && task.status !== "open" && onReopen && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onReopen(task.id)}
+                                      className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                                    >
+                                      Neu öffnen
+                                    </button>
+                                  )}
+
+                                  {isParent && onEditTask && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onEditTask(task)}
+                                      className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                                    >
+                                      Bearbeiten
+                                    </button>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>

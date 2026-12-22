@@ -572,10 +572,7 @@ export async function fetchHouseholdStateFromSupabase(
       members: mappedState.members.filter(
         (m) => m.id === resolvedSession.memberId
       ),
-      tasks: mappedState.tasks.filter(
-        (t) =>
-          t.assigneeId === resolvedSession.memberId || t.assigneeId === "any"
-      ),
+      // Aufgaben bleiben vollständig sichtbar, damit Mia auch die Aufgaben der Eltern sieht
       redemptions: mappedState.redemptions.filter(
         (r) => r.memberId === resolvedSession.memberId
       ),
@@ -610,6 +607,7 @@ export async function saveHouseholdStateToSupabase(
     sort_order: index,
   }));
 
+  // Kinder dürfen beim Speichern weiterhin nur eigene oder "any"-Aufgaben schreiben
   const scopedTasks = isChildSession
     ? state.tasks.filter(
         (t) =>
