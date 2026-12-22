@@ -3,8 +3,23 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Familien-Haushalt",
-  description: "Gemeinsamer Haushaltsplan, Aufgaben und Belohnungen für Tom, Romina und Mia.",
+  description:
+    "Gemeinsamer Haushaltsplan, Aufgaben und Belohnungen für Tom, Romina und Mia.",
   manifest: "/manifest.webmanifest",
+  icons: {
+    icon: [
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+  },
+  appleWebApp: {
+    capable: true,
+    title: "Haushalt",
+    statusBarStyle: "black-translucent",
+  },
 };
 
 export const viewport: Viewport = {
