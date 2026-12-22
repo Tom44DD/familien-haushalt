@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { appendActivityLog } from "@/lib/activityLog";
 import { applyDueChoreResets } from "@/lib/choreReset";
 import { getBerlinTodayKey, isPauseActive } from "@/lib/streakPause";
@@ -42,8 +42,13 @@ export function useStreakAutoReset({
   const signatureRef = resetSignatureRef ?? internalSignatureRef;
 
   const stateWithPause = state as StateWithPause;
+  const globalPaused = Boolean(stateWithPause.streakPaused);
   const globalPausedUntil = stateWithPause.streakPausedUntil;
-  const streakGoalsWithPause = (state.streakGoals ?? []) as GoalWithPause[];
+  const scheduleMode = stateWithPause.streakScheduleMode ?? "daily";
+  const streakGoalsWithPause = useMemo(
+    () => (state.streakGoals ?? []) as GoalWithPause[],
+    [state.streakGoals]
+  );
 
   useEffect(() => {
     if (!mounted) return;
@@ -56,14 +61,13 @@ export function useStreakAutoReset({
       expiredTaskIds,
       hasExpiredPause,
     } = collectExpiredPauseTargets({
-      globalPaused: Boolean(stateWithPause.streakPaused),
+      globalPaused,
       globalPausedUntil,
       streakGoals: streakGoalsWithPause,
       tasks: state.tasks,
       todayKey,
     });
 
-    const scheduleMode = stateWithPause.streakScheduleMode ?? "daily";
     const resetOptions = {
       globalPaused: globalPauseActive,
       globalScheduleMode: scheduleMode,
@@ -204,10 +208,10 @@ export function useStreakAutoReset({
   }, [
     mounted,
     state.tasks,
-    state.streakGoals,
-    stateWithPause.streakPaused,
+    streakGoalsWithPause,
+    globalPaused,
     globalPausedUntil,
-    stateWithPause.streakScheduleMode,
+    scheduleMode,
     commitState,
     onResetNotice,
     signatureRef,

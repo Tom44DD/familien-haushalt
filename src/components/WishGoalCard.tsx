@@ -263,6 +263,7 @@ export function WishGoalCard({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-start gap-3">
                     {goal.imageUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={goal.imageUrl}
                         alt={goal.title}
@@ -431,6 +432,7 @@ export function WishGoalCard({
 
             {imageUrl && (
               <div className="flex items-center gap-3 rounded-lg border border-slate-800 bg-slate-900/60 p-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={imageUrl}
                   alt="Vorschau"
