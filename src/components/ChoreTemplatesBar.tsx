@@ -81,6 +81,12 @@ function formatReward(template: ChoreTemplate): string {
   return parts.length > 0 ? parts.join(" + ") : "Ohne Guthaben";
 }
 
+function formatStreakBadge(template: ChoreTemplate): string | null {
+  if (!template.streak?.enabled) return null;
+  const target = Math.max(1, template.streak.targetDays ?? 7);
+  return `Streak ${target}d`;
+}
+
 export function ChoreTemplatesBar({
   members,
   customTemplates = [],
@@ -166,6 +172,9 @@ export function ChoreTemplatesBar({
     setEditingTemplate({
       ...template,
       id: isCustom ? template.id : `tpl-custom-${Date.now()}`,
+      streak: template.streak
+        ? { ...template.streak }
+        : { enabled: false, count: 0, targetDays: 7 },
     });
   }
 
@@ -176,6 +185,9 @@ export function ChoreTemplatesBar({
 
     const isParentAssignee =
       editingTemplate.assigneeId === "tom" || editingTemplate.assigneeId === "romina";
+
+    const streakEnabled = Boolean(editingTemplate.streak?.enabled);
+    const targetDays = Math.max(1, Math.round(Number(editingTemplate.streak?.targetDays) || 7));
 
     onSaveCustomTemplate({
       ...editingTemplate,
@@ -188,6 +200,12 @@ export function ChoreTemplatesBar({
         ? 0
         : Number(Math.max(0, Number(editingTemplate.moneyEur) || 0).toFixed(2)),
       rewardType: isParentAssignee ? "screen_time_min" : editingTemplate.rewardType,
+      streak: {
+        enabled: streakEnabled,
+        count: Math.max(0, Math.round(Number(editingTemplate.streak?.count) || 0)),
+        targetDays,
+        lastApprovedDate: editingTemplate.streak?.lastApprovedDate,
+      },
     });
     setEditingTemplate(null);
   }
@@ -253,6 +271,7 @@ export function ChoreTemplatesBar({
                     {group.items.map((tpl) => {
                       const isCustom = customIdSet.has(tpl.id);
                       const assigneeLabel = memberNameById.get(tpl.assigneeId) ?? tpl.assigneeId;
+                      const streakBadge = formatStreakBadge(tpl);
 
                       return (
                         <div
@@ -270,6 +289,11 @@ export function ChoreTemplatesBar({
                               <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-400">
                                 {CADENCE_LABEL[tpl.cadence]}
                               </span>
+                              {streakBadge && (
+                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
+                                  {streakBadge}
+                                </span>
+                              )}
                               {isCustom && (
                                 <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">
                                   Eigene Kopie
@@ -478,6 +502,53 @@ export function ChoreTemplatesBar({
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
                   />
                 </label>
+              </div>
+
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-xs text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingTemplate.streak?.enabled)}
+                      onChange={(e) =>
+                        setEditingTemplate({
+                          ...editingTemplate,
+                          streak: {
+                            enabled: e.target.checked,
+                            count: editingTemplate.streak?.count ?? 0,
+                            targetDays: editingTemplate.streak?.targetDays ?? 7,
+                            lastApprovedDate: editingTemplate.streak?.lastApprovedDate,
+                          },
+                        })
+                      }
+                      className="h-4 w-4 rounded border-slate-700 bg-slate-900"
+                    />
+                    <span>Streak aktivieren</span>
+                  </label>
+
+                  {editingTemplate.streak?.enabled && (
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <span>Ziel (Tage):</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={editingTemplate.streak.targetDays ?? 7}
+                        onChange={(e) =>
+                          setEditingTemplate({
+                            ...editingTemplate,
+                            streak: {
+                              ...editingTemplate.streak!,
+                              enabled: true,
+                              targetDays: Math.max(1, Number(e.target.value) || 7),
+                            },
+                          })
+                        }
+                        className="w-20 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                      />
+                    </label>
+                  )}
+                </div>
               </div>
             </div>
 

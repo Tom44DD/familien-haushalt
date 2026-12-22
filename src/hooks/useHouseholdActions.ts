@@ -23,6 +23,7 @@ import {
 } from "./actions/redemptionActions";
 import {
   applyClaimStreakGoalBonus,
+  applyClaimStreakMilestoneBonus,
   applyDeleteCustomRewardItem,
   applyDeleteStreakGoal,
   applyDeleteWishGoal,
@@ -32,6 +33,7 @@ import {
   applySaveStreakGoal,
   applySaveWishGoal,
   applySetActiveWishGoal,
+  type StreakMilestoneReward,
 } from "./actions/rewardActions";
 import {
   applyApproveTask,
@@ -48,6 +50,16 @@ import {
 type CommitState = (
   updater: (prev: HouseholdState) => HouseholdState
 ) => void | Promise<void>;
+
+type StreakRewardType = Extract<RewardType, "screen_time_min" | "money_eur">;
+
+type StreakGoalInput = Omit<StreakGoal, "id"> & {
+  id?: string;
+  rewardType?: RewardType;
+  milestones?: number[];
+  claimedMilestones?: number[];
+  milestoneRewards?: Record<number, StreakMilestoneReward>;
+};
 
 type PushNotifyPayload =
   | {
@@ -75,6 +87,29 @@ function notifyPush(payload: PushNotifyPayload) {
     body: JSON.stringify(payload),
     keepalive: true,
   }).catch(() => {});
+}
+
+function normalizeStreakRewardType(
+  value: RewardType | string | undefined
+): StreakRewardType {
+  return value === "money_eur" ? "money_eur" : "screen_time_min";
+}
+
+function normalizeMilestoneRewardsMap(
+  rewards: Record<number, StreakMilestoneReward> | undefined,
+  fallbackType: StreakRewardType
+): Record<number, StreakMilestoneReward> | undefined {
+  if (!rewards) return undefined;
+  const normalized: Record<number, StreakMilestoneReward> = {};
+  for (const [key, entry] of Object.entries(rewards)) {
+    const days = Number(key);
+    if (!Number.isFinite(days) || !entry) continue;
+    normalized[days] = {
+      rewardType: normalizeStreakRewardType(entry.rewardType ?? fallbackType),
+      rewardAmount: Number(entry.rewardAmount),
+    };
+  }
+  return normalized;
 }
 
 type UseHouseholdActionsParams = {
@@ -161,8 +196,23 @@ export function useHouseholdActions({
   );
 
   const saveStreakGoal = useCallback(
-    (goal: Omit<StreakGoal, "id"> & { id?: string }) =>
-      runParent((prev, now) => applySaveStreakGoal(prev, actor, goal, now)),
+    (goal: StreakGoalInput) =>
+      runParent((prev, now) => {
+        const rewardType = normalizeStreakRewardType(goal.rewardType);
+        return applySaveStreakGoal(
+          prev,
+          actor,
+          {
+            ...goal,
+            rewardType,
+            milestoneRewards: normalizeMilestoneRewardsMap(
+              goal.milestoneRewards,
+              rewardType
+            ),
+          },
+          now
+        );
+      }),
     [actor, runParent]
   );
 
@@ -175,7 +225,17 @@ export function useHouseholdActions({
   const claimStreakGoalBonus = useCallback(
     (goalId: string) =>
       runParent((prev, now) =>
-        applyClaimStreakGoalBonus(prev, actor, goalId, now)
+        applyClaimStreakGoalBonus(prev, actor, goalId, now, {
+          resetCycle: true,
+        })
+      ),
+    [actor, runParent]
+  );
+
+  const claimStreakMilestoneBonus = useCallback(
+    (goalId: string, milestoneDays: number) =>
+      runParent((prev, now) =>
+        applyClaimStreakMilestoneBonus(prev, actor, goalId, milestoneDays, now)
       ),
     [actor, runParent]
   );
@@ -236,18 +296,94 @@ export function useHouseholdActions({
 
   const applyTemplate = useCallback(
     (template: ChoreTemplate) => {
-      createTask({
-        title: template.title,
-        description: template.description,
-        cadence: template.cadence,
-        assigneeId: template.assigneeId,
-        rewardType: template.rewardType,
-        screenTimeMin: template.screenTimeMin,
-        moneyEur: template.moneyEur,
-        saveAsTemplate: false,
+      if (!isParent) return;
+
+      const targetDays = Math.max(1, Number(template.streak?.targetDays) || 7);
+      const streakConfig: TaskStreakConfig | undefined = template.streak
+        ? {
+            enabled: Boolean(template.streak.enabled),
+            count: Number(template.streak.count) || 0,
+            targetDays,
+            lastApprovedDate: template.streak.lastApprovedDate,
+          }
+        : undefined;
+
+      const now = new Date().toISOString();
+      const shouldCreateGoal =
+        Boolean(template.streak?.enabled) &&
+        Boolean(childMember) &&
+        template.assigneeId === childMember?.id;
+
+      void commitState((prev) => {
+        const nextAfterTask = applyCreateTask(
+          prev,
+          actor,
+          {
+            title: template.title,
+            description: template.description,
+            cadence: template.cadence,
+            assigneeId: template.assigneeId,
+            rewardType: template.rewardType,
+            screenTimeMin: template.screenTimeMin,
+            moneyEur: template.moneyEur,
+            saveAsTemplate: false,
+            streak: streakConfig,
+          },
+          resolveTemplateArea,
+          now
+        );
+
+        if (!shouldCreateGoal || !childMember) {
+          return nextAfterTask;
+        }
+
+        const existingGoals = nextAfterTask.streakGoals ?? [];
+        const normalizedTitle = template.title.trim().toLowerCase();
+        const alreadyExists = existingGoals.some(
+          (g) => g.title.trim().toLowerCase() === normalizedTitle
+        );
+
+        if (alreadyExists) {
+          return nextAfterTask;
+        }
+
+        const goalRewardType: StreakRewardType =
+          template.rewardType === "money_eur" ? "money_eur" : "screen_time_min";
+        const goalRewardAmount =
+          goalRewardType === "money_eur"
+            ? Math.max(0.5, Number(template.moneyEur) || 0.5)
+            : Math.max(5, Number(template.screenTimeMin) || 15);
+
+        const goalPayload: StreakGoalInput = {
+          title: template.title,
+          targetDays,
+          rewardType: goalRewardType,
+          rewardAmount: goalRewardAmount,
+          active: true,
+          milestones: [7, 14, 30],
+          claimedMilestones: [],
+        };
+
+        return applySaveStreakGoal(nextAfterTask, actor, goalPayload, now);
       });
+
+      if (template.assigneeId !== "any") {
+        notifyPush({
+          event: "task_assigned",
+          assigneeId: template.assigneeId,
+          taskTitle: template.title,
+          assignedBy: activeUser.name,
+        });
+      }
     },
-    [createTask]
+    [
+      activeUser.name,
+      actor,
+      childMember,
+      commitState,
+      isParent,
+      resolveTemplateArea,
+    ]
   );
 
   const saveCustomTemplate = useCallback(
@@ -424,6 +560,7 @@ export function useHouseholdActions({
     saveStreakGoal,
     deleteStreakGoal,
     claimStreakGoalBonus,
+    claimStreakMilestoneBonus,
     markCompleted,
     approveTask,
     reopenTask,

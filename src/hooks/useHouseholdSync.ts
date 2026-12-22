@@ -9,12 +9,42 @@ import {
 } from "@/lib/householdDb";
 import { sanitizeHouseholdState, sanitizeWishGoals } from "@/lib/householdFormat";
 import { getSupabaseClient } from "@/lib/supabase";
-import { FamilyMember, HouseholdState } from "@/types/household";
+import { FamilyMember, HouseholdState, StreakGoal } from "@/types/household";
 
 const STORAGE_KEY = "familien_haushalt_v2";
 const WRITE_SETTLE_MS = 2500;
 
 export type SyncStatus = "local" | "syncing" | "live" | "error";
+
+type StreakGoalExtras = StreakGoal & {
+  milestones?: number[];
+  claimedMilestones?: number[];
+  milestoneRewards?: Record<
+    number,
+    { rewardType: "screen_time_min" | "money_eur"; rewardAmount: number }
+  >;
+};
+
+function mergeStreakGoalsPreservingExtras(
+  incomingGoals: StreakGoal[] | undefined,
+  fallbackGoals: StreakGoal[] | undefined
+): StreakGoal[] {
+  const incoming = (incomingGoals ?? []) as StreakGoalExtras[];
+  const fallback = (fallbackGoals ?? []) as StreakGoalExtras[];
+  if (incoming.length === 0) return fallback;
+
+  const fallbackById = new Map(fallback.map((g) => [g.id, g]));
+  return incoming.map((goal) => {
+    const prev = fallbackById.get(goal.id);
+    if (!prev) return goal;
+    return {
+      ...goal,
+      milestones: goal.milestones ?? prev.milestones,
+      claimedMilestones: goal.claimedMilestones ?? prev.claimedMilestones,
+      milestoneRewards: goal.milestoneRewards ?? prev.milestoneRewards,
+    } as StreakGoal;
+  });
+}
 
 function mergeMembersPreservingBalances(
   incomingMembers: FamilyMember[],
@@ -78,6 +108,10 @@ function mergePreservingExtras(
   return {
     ...cleaned,
     members: mergedMembers,
+    streakGoals: mergeStreakGoalsPreservingExtras(
+      cleaned.streakGoals ?? (incoming as HouseholdState).streakGoals,
+      fallback.streakGoals
+    ),
     customTemplates:
       cleaned.customTemplates && cleaned.customTemplates.length > 0
         ? cleaned.customTemplates

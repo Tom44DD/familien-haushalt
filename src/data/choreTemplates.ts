@@ -1,4 +1,4 @@
-import type { Cadence, RewardType } from "@/types/household";
+import type { Cadence, RewardType, TaskStreakConfig } from "@/types/household";
 
 export type ChoreArea =
   | "Zimmer"
@@ -20,31 +20,35 @@ export interface ChoreTemplate {
   rewardType: RewardType;
   screenTimeMin: number;
   moneyEur: number;
+  streak?: TaskStreakConfig;
 }
 
 export const CHORE_TEMPLATES: ChoreTemplate[] = [
   // --- Mia (8 Jahre – machbar & altersgerecht) ---
   {
-    id: "tpl-mia-zimmer",
-    title: "Zimmer aufräumen (Boden & Bett)",
-    description: "Spielsachen in Kisten, Wäsche in den Korb, Decke glattziehen.",
+    id: "tpl-mia-schreibtisch",
+    title: "Schreibtisch / Maltisch sortieren",
+    description: "Stifte, Blätter und Bastelkram wegräumen, Oberfläche abwischen.",
     area: "Zimmer",
     cadence: "daily",
     assigneeId: "mia",
     rewardType: "screen_time_min",
     screenTimeMin: 10,
     moneyEur: 0,
+    streak: { enabled: true, count: 0, targetDays: 5 },
   },
   {
-    id: "tpl-mia-schreibtisch",
-    title: "Schreibtisch / Maltisch sortieren",
-    description: "Stifte, Blätter und Bastelkram wegräumen, Oberfläche abwischen.",
+    id: "tpl-mia-zimmer-komplett",
+    title: "Ganzes Zimmer aufräumen (inkl. Spielzeug)",
+    description:
+      "Einmal im Monat Boden frei machen, Spielzeug sortieren und Bett beziehen.",
     area: "Zimmer",
-    cadence: "weekly",
+    cadence: "monthly",
     assigneeId: "mia",
     rewardType: "screen_time_min",
-    screenTimeMin: 15,
+    screenTimeMin: 25,
     moneyEur: 0,
+    streak: { enabled: false, count: 0, targetDays: 1 },
   },
   {
     id: "tpl-mia-waesche",
@@ -116,15 +120,17 @@ export const CHORE_TEMPLATES: ChoreTemplate[] = [
 
   // --- Katze mitbetreuen (Mia, 8 Jahre) ---
   {
-    id: "tpl-katze-wasser",
-    title: "Katzen-Wassernapf frisch machen",
-    description: "Napf ausspülen und frisches Wasser auffüllen.",
+    id: "tpl-katze-automat-brunnen",
+    title: "Futterautomat & Trinkbrunnen prüfen",
+    description:
+      "Prüfen, ob der Futterautomat gefüllt ist und der Trinkbrunnen läuft (keine Reinigung).",
     area: "Küche",
     cadence: "daily",
     assigneeId: "mia",
     rewardType: "screen_time_min",
     screenTimeMin: 5,
     moneyEur: 0,
+    streak: { enabled: true, count: 0, targetDays: 7 },
   },
   {
     id: "tpl-katze-futter",
@@ -136,17 +142,20 @@ export const CHORE_TEMPLATES: ChoreTemplate[] = [
     rewardType: "screen_time_min",
     screenTimeMin: 5,
     moneyEur: 0,
+    streak: { enabled: true, count: 0, targetDays: 7 },
   },
   {
-    id: "tpl-katze-klo",
-    title: "Katzenklo schaufeln",
-    description: "Klumpen entfernen, danach gründlich Hände waschen.",
+    id: "tpl-katze-klo-bonus",
+    title: "Katzenklo schaufeln (Zusatz-Verdienst)",
+    description:
+      "Optionaler Zuverdienst bei Bedarf – danach gründlich Hände waschen.",
     area: "Bad",
-    cadence: "daily",
+    cadence: "once",
     assigneeId: "mia",
     rewardType: "money_eur",
     screenTimeMin: 0,
     moneyEur: 0.5,
+    streak: { enabled: false, count: 0, targetDays: 7 },
   },
   {
     id: "tpl-katze-spielzeug",
@@ -244,9 +253,10 @@ export const CHORE_TEMPLATES: ChoreTemplate[] = [
     moneyEur: 0,
   },
   {
-    id: "tpl-eltern-katzenstreu",
-    title: "Katzenstreu komplett tauschen & Wanne waschen",
-    description: "Alte Streu entsorgen, Wanne heiß auswaschen, neu befüllen.",
+    id: "tpl-eltern-katzenstreu-brunnen",
+    title: "Katzenstreu komplett tauschen & Brunnen/Automat reinigen",
+    description:
+      "Alte Streu entsorgen, Wanne heiß auswaschen, Trinkbrunnen und Futterautomat grundreinigen.",
     area: "Bad",
     cadence: "monthly",
     assigneeId: "tom",

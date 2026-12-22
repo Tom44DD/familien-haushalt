@@ -379,6 +379,7 @@ export default function HomePage() {
           onSaveGoal={actions.saveStreakGoal}
           onDeleteGoal={actions.deleteStreakGoal}
           onClaimBonus={actions.claimStreakGoalBonus}
+          onClaimMilestone={actions.claimStreakMilestoneBonus}
         />
       )}
 

@@ -1,6 +1,23 @@
 import { CHORE_TEMPLATES, type ChoreTemplate } from "@/data/choreTemplates";
 import type { RewardCatalogItem } from "@/data/rewardCatalog";
-import { Cadence, ChoreTask, HouseholdState, WishGoal } from "@/types/household";
+import {
+  Cadence,
+  ChoreTask,
+  HouseholdState,
+  StreakGoal,
+  WishGoal,
+} from "@/types/household";
+
+type StreakMilestoneRewardRecord = Record<
+  number,
+  { rewardType: "screen_time_min" | "money_eur"; rewardAmount: number }
+>;
+
+type StreakGoalSanitized = StreakGoal & {
+  milestones?: number[];
+  claimedMilestones?: number[];
+  milestoneRewards?: StreakMilestoneRewardRecord;
+};
 
 export function formatReward(task: ChoreTask): string {
   const parts: string[] = [];
@@ -46,6 +63,103 @@ function sanitizeStringArray(raw: unknown): string[] {
     result.push(trimmed);
   }
   return result;
+}
+
+function sanitizeNumberArray(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const entry of raw) {
+    const num = Math.round(Number(entry));
+    if (!Number.isFinite(num) || num < 1 || num > 365 || seen.has(num)) continue;
+    seen.add(num);
+    result.push(num);
+  }
+  return result.sort((a, b) => a - b);
+}
+
+function sanitizeMilestoneRewards(
+  raw: unknown,
+  fallbackType: "screen_time_min" | "money_eur"
+): StreakMilestoneRewardRecord | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  const result: StreakMilestoneRewardRecord = {};
+
+  for (const [key, value] of entries) {
+    const days = Math.round(Number(key));
+    if (!Number.isFinite(days) || days < 1 || days > 365) continue;
+    if (!value || typeof value !== "object") continue;
+
+    const obj = value as Record<string, unknown>;
+    const rewardType: "screen_time_min" | "money_eur" =
+      obj.rewardType === "money_eur" ? "money_eur" : fallbackType;
+    const rawAmount = Number(obj.rewardAmount);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) continue;
+
+    result[days] = {
+      rewardType,
+      rewardAmount:
+        rewardType === "money_eur"
+          ? Number(rawAmount.toFixed(2))
+          : Math.round(rawAmount),
+    };
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function sanitizeStreakGoals(raw: unknown): StreakGoal[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+    .map((g, idx): StreakGoalSanitized | null => {
+      const title = typeof g.title === "string" ? g.title.trim() : "";
+      if (!title) return null;
+
+      const rewardType: "screen_time_min" | "money_eur" =
+        g.rewardType === "money_eur" ? "money_eur" : "screen_time_min";
+      const targetDays = Math.max(1, Math.round(Number(g.targetDays) || 7));
+      const rawAmount = Number(g.rewardAmount);
+      const rewardAmount = Number.isFinite(rawAmount) && rawAmount > 0
+        ? rewardType === "money_eur"
+          ? Number(rawAmount.toFixed(2))
+          : Math.round(rawAmount)
+        : rewardType === "money_eur"
+          ? 1
+          : 15;
+
+      const milestones = sanitizeNumberArray(g.milestones);
+      const claimedMilestones = sanitizeNumberArray(
+        g.claimedMilestones ?? g.claimed_milestones
+      );
+      const milestoneRewards = sanitizeMilestoneRewards(
+        g.milestoneRewards ?? g.milestone_rewards,
+        rewardType
+      );
+
+      return {
+        id: typeof g.id === "string" && g.id.trim() ? g.id : `sg-${idx}`,
+        title,
+        targetDays,
+        taskId:
+          typeof (g.taskId ?? g.task_id) === "string" &&
+          String(g.taskId ?? g.task_id).trim()
+            ? String(g.taskId ?? g.task_id).trim()
+            : undefined,
+        rewardType,
+        rewardAmount,
+        active: g.active !== false,
+        claimedAt:
+          typeof (g.claimedAt ?? g.claimed_at) === "string"
+            ? String(g.claimedAt ?? g.claimed_at)
+            : undefined,
+        ...(milestones.length > 0 ? { milestones } : {}),
+        ...(claimedMilestones.length > 0 ? { claimedMilestones } : {}),
+        ...(milestoneRewards ? { milestoneRewards } : {}),
+      };
+    })
+    .filter((g): g is StreakGoalSanitized => g !== null) as StreakGoal[];
 }
 
 function sanitizeCustomTemplates(raw: unknown): ChoreTemplate[] {
@@ -189,6 +303,9 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
   }
 
   const wishGoals = sanitizeWishGoals(candidate.wishGoals, candidate.wishGoal);
+  const streakGoals = sanitizeStreakGoals(
+    candidate.streakGoals ?? candidate.streak_goals
+  );
 
   return {
     members: candidate.members.map((m) =>
@@ -206,5 +323,6 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
     ),
     wishGoals,
     wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
+    streakGoals,
   };
 }

@@ -5,6 +5,37 @@ import { sanitizeWishGoals } from "@/lib/householdFormat";
 import type { HouseholdState, StreakGoal, WishGoal } from "@/types/household";
 import type { ActionActor } from "./redemptionActions";
 
+export type MilestoneRewardType = "screen_time_min" | "money_eur";
+
+export interface StreakMilestoneReward {
+  rewardType: MilestoneRewardType;
+  rewardAmount: number;
+}
+
+export type StreakGoalWithMilestones = StreakGoal & {
+  milestones?: number[];
+  claimedMilestones?: number[];
+  milestoneRewards?: Record<number, StreakMilestoneReward>;
+};
+
+export function normalizeMilestoneReward(
+  input: Partial<StreakMilestoneReward> | undefined,
+  fallbackType: MilestoneRewardType,
+  fallbackAmount: number
+): StreakMilestoneReward {
+  const rewardType: MilestoneRewardType =
+    input?.rewardType === "money_eur" ? "money_eur" : fallbackType;
+  const rawAmount = Number(input?.rewardAmount);
+  const rewardAmount =
+    Number.isFinite(rawAmount) && rawAmount > 0
+      ? rewardType === "money_eur"
+        ? Number(rawAmount.toFixed(2))
+        : Math.round(rawAmount)
+      : fallbackAmount;
+
+  return { rewardType, rewardAmount };
+}
+
 export function applySaveCustomRewardItem(
   prev: HouseholdState,
   actor: ActionActor,
@@ -173,24 +204,55 @@ export function applyDeleteWishGoal(
 export function applySaveStreakGoal(
   prev: HouseholdState,
   actor: ActionActor,
-  goal: Omit<StreakGoal, "id"> & { id?: string },
+  goal: Omit<StreakGoal, "id"> & {
+    id?: string;
+    milestones?: number[];
+    claimedMilestones?: number[];
+    milestoneRewards?: Record<number, StreakMilestoneReward>;
+  },
   now: string
 ): HouseholdState {
-  const existing = prev.streakGoals ?? [];
+  const existing = (prev.streakGoals ?? []) as StreakGoalWithMilestones[];
   const goalId = goal.id ?? `sg-${Date.now()}`;
   const targetDays = Math.max(1, Math.round(goal.targetDays));
+  const baseType: MilestoneRewardType =
+    goal.rewardType === "money_eur" ? "money_eur" : "screen_time_min";
   const rewardAmount =
-    goal.rewardType === "money_eur"
+    baseType === "money_eur"
       ? Math.max(0.5, Number(Number(goal.rewardAmount).toFixed(2)))
       : Math.max(1, Math.round(goal.rewardAmount));
   const prevGoal = existing.find((g) => g.id === goalId);
 
-  const nextGoal: StreakGoal = {
+  const normalizedMilestones = Array.from(
+    new Set(
+      (goal.milestones ?? prevGoal?.milestones ?? [])
+        .map((d) => Math.max(1, Math.round(d)))
+        .sort((a, b) => a - b)
+    )
+  );
+
+  const mergedRewards: Record<number, StreakMilestoneReward> = {};
+  for (const days of normalizedMilestones) {
+    const factor = days >= 30 ? 3 : days >= 14 ? 2 : 1;
+    const fallbackAmount =
+      baseType === "money_eur"
+        ? Number((rewardAmount * factor).toFixed(2))
+        : Math.round(rewardAmount * factor);
+    const candidate =
+      goal.milestoneRewards?.[days] ?? prevGoal?.milestoneRewards?.[days];
+    mergedRewards[days] = normalizeMilestoneReward(
+      candidate,
+      baseType,
+      fallbackAmount
+    );
+  }
+
+  const nextGoal: StreakGoalWithMilestones = {
     id: goalId,
     title: goal.title.trim(),
     targetDays,
     taskId: goal.taskId || undefined,
-    rewardType: goal.rewardType,
+    rewardType: baseType,
     rewardAmount,
     active: goal.active ?? true,
     claimedAt:
@@ -199,6 +261,15 @@ export function applySaveStreakGoal(
       prevGoal.taskId === goal.taskId
         ? prevGoal.claimedAt
         : goal.claimedAt,
+    milestones: normalizedMilestones.length > 0 ? normalizedMilestones : undefined,
+    claimedMilestones:
+      prevGoal &&
+      prevGoal.targetDays === targetDays &&
+      prevGoal.taskId === goal.taskId
+        ? (goal.claimedMilestones ?? prevGoal.claimedMilestones ?? [])
+        : (goal.claimedMilestones ?? []),
+    milestoneRewards:
+      normalizedMilestones.length > 0 ? mergedRewards : undefined,
   };
 
   const exists = existing.some((g) => g.id === goalId);
@@ -246,7 +317,8 @@ export function applyClaimStreakGoalBonus(
   prev: HouseholdState,
   actor: ActionActor,
   goalId: string,
-  now: string
+  now: string,
+  options?: { resetCycle?: boolean }
 ): HouseholdState {
   const goal = (prev.streakGoals ?? []).find((g) => g.id === goalId);
   if (!goal || goal.claimedAt) return prev;
@@ -263,31 +335,161 @@ export function applyClaimStreakGoalBonus(
 
   if (currentCount < goal.targetDays) return prev;
 
+  const resetCycle = options?.resetCycle ?? true;
+
   return {
     ...prev,
     members: prev.members.map((m) => {
       if (m.id !== child.id) return m;
-      return goal.rewardType === "money_eur"
-        ? {
-            ...m,
-            moneyBalanceEur: Number(
-              (m.moneyBalanceEur + goal.rewardAmount).toFixed(2)
-            ),
-          }
-        : {
-            ...m,
-            screenTimeBalanceMin:
-              m.screenTimeBalanceMin + Math.round(goal.rewardAmount),
-          };
+      const balanceUpdate =
+        goal.rewardType === "money_eur"
+          ? {
+              moneyBalanceEur: Number(
+                (m.moneyBalanceEur + goal.rewardAmount).toFixed(2)
+              ),
+            }
+          : {
+              screenTimeBalanceMin:
+                m.screenTimeBalanceMin + Math.round(goal.rewardAmount),
+            };
+      return {
+        ...m,
+        ...balanceUpdate,
+        streakDays:
+          resetCycle && !linkedTask?.streak?.enabled ? 0 : m.streakDays,
+      };
     }),
+    tasks:
+      resetCycle && linkedTask?.streak?.enabled
+        ? prev.tasks.map((t) =>
+            t.id === linkedTask.id && t.streak
+              ? { ...t, streak: { ...t.streak, count: 0 } }
+              : t
+          )
+        : prev.tasks,
     streakGoals: (prev.streakGoals ?? []).map((g) =>
-      g.id === goalId ? { ...g, claimedAt: now } : g
+      g.id === goalId
+        ? ({
+            ...g,
+            claimedAt: resetCycle ? undefined : now,
+            claimedMilestones: resetCycle
+              ? []
+              : (g as StreakGoalWithMilestones).claimedMilestones,
+          } as StreakGoal)
+        : g
     ),
     activityLog: appendActivityLog(prev.activityLog, {
       actorId: actor.id,
       actorName: actor.name,
       category: "reward",
-      message: `Streak-Bonus für „${goal.title}“ an ${child.name} ausgezahlt.`,
+      message: resetCycle
+        ? `Streak-Bonus für „${goal.title}“ an ${child.name} ausgezahlt – neuer Zyklus gestartet.`
+        : `Streak-Bonus für „${goal.title}“ an ${child.name} ausgezahlt.`,
+      timestamp: now,
+    }),
+  };
+}
+
+export function applyClaimStreakMilestoneBonus(
+  prev: HouseholdState,
+  actor: ActionActor,
+  goalId: string,
+  milestoneDays: number,
+  now: string
+): HouseholdState {
+  const goals = (prev.streakGoals ?? []) as StreakGoalWithMilestones[];
+  const goal = goals.find((g) => g.id === goalId);
+  if (!goal) return prev;
+
+  const milestones = Array.from(
+    new Set([...(goal.milestones ?? [7, 14, 30]), goal.targetDays])
+  ).sort((a, b) => a - b);
+
+  if (!milestones.includes(milestoneDays)) return prev;
+
+  const claimed = new Set(goal.claimedMilestones ?? []);
+  if (claimed.has(milestoneDays)) return prev;
+
+  const child = prev.members.find((m) => m.role === "child");
+  if (!child) return prev;
+
+  const linkedTask = goal.taskId
+    ? prev.tasks.find((t) => t.id === goal.taskId)
+    : undefined;
+  const currentCount = linkedTask?.streak?.enabled
+    ? linkedTask.streak.count
+    : child.streakDays;
+
+  if (currentCount < milestoneDays) return prev;
+
+  const highestMilestone = milestones[milestones.length - 1];
+  const cycleComplete = milestoneDays >= highestMilestone;
+
+  const baseType: MilestoneRewardType =
+    goal.rewardType === "money_eur" ? "money_eur" : "screen_time_min";
+  const factor = milestoneDays >= 30 ? 3 : milestoneDays >= 14 ? 2 : 1;
+  const fallbackAmount =
+    baseType === "money_eur"
+      ? Number((goal.rewardAmount * factor).toFixed(2))
+      : Math.round(goal.rewardAmount * factor);
+
+  const reward = normalizeMilestoneReward(
+    goal.milestoneRewards?.[milestoneDays],
+    baseType,
+    fallbackAmount
+  );
+
+  return {
+    ...prev,
+    members: prev.members.map((m) => {
+      if (m.id !== child.id) return m;
+      const balanceUpdate =
+        reward.rewardType === "money_eur"
+          ? {
+              moneyBalanceEur: Number(
+                (m.moneyBalanceEur + reward.rewardAmount).toFixed(2)
+              ),
+            }
+          : {
+              screenTimeBalanceMin:
+                m.screenTimeBalanceMin + Math.round(reward.rewardAmount),
+            };
+      return {
+        ...m,
+        ...balanceUpdate,
+        streakDays:
+          cycleComplete && !linkedTask?.streak?.enabled ? 0 : m.streakDays,
+      };
+    }),
+    tasks:
+      cycleComplete && linkedTask?.streak?.enabled
+        ? prev.tasks.map((t) =>
+            t.id === linkedTask.id && t.streak
+              ? { ...t, streak: { ...t.streak, count: 0 } }
+              : t
+          )
+        : prev.tasks,
+    streakGoals: goals.map((g) => {
+      if (g.id !== goalId) return g;
+      if (cycleComplete) {
+        return {
+          ...g,
+          claimedAt: undefined,
+          claimedMilestones: [],
+        };
+      }
+      return {
+        ...g,
+        claimedMilestones: [...claimed, milestoneDays].sort((a, b) => a - b),
+      };
+    }),
+    activityLog: appendActivityLog(prev.activityLog, {
+      actorId: actor.id,
+      actorName: actor.name,
+      category: "reward",
+      message: cycleComplete
+        ? `${milestoneDays}-Tage-Meilenstein für „${goal.title}“ ausgezahlt – Zyklus neu gestartet.`
+        : `${milestoneDays}-Tage-Meilenstein für „${goal.title}“ an ${child.name} ausgezahlt.`,
       timestamp: now,
     }),
   };

@@ -1,23 +1,99 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { ChoreTask, FamilyMember, StreakGoal } from "@/types/household";
+import type {
+  ChoreTask,
+  FamilyMember,
+  RewardType,
+  StreakGoal,
+} from "@/types/household";
 
-type StreakGoalsCardProps = {
+type StreakRewardType = Extract<RewardType, "screen_time_min" | "money_eur">;
+
+export interface StreakMilestoneReward {
+  rewardType: StreakRewardType;
+  rewardAmount: number;
+}
+
+type StreakGoalWithMilestones = StreakGoal & {
+  rewardType: StreakRewardType;
+  milestones?: number[];
+  claimedMilestones?: number[];
+  milestoneRewards?: Record<number, StreakMilestoneReward>;
+};
+
+interface StreakGoalsCardProps {
   child: FamilyMember;
   streakGoals: StreakGoal[];
   tasks: ChoreTask[];
   isParent: boolean;
-  onSaveGoal: (goal: Omit<StreakGoal, "id"> & { id?: string }) => void;
+  onSaveGoal: (
+    goal: Omit<StreakGoal, "id"> & {
+      id?: string;
+      rewardType: StreakRewardType;
+      milestones?: number[];
+      claimedMilestones?: number[];
+      milestoneRewards?: Record<number, StreakMilestoneReward>;
+    }
+  ) => void;
   onDeleteGoal: (goalId: string) => void;
   onClaimBonus: (goalId: string) => void;
-};
+  onClaimMilestone?: (goalId: string, milestoneDays: number) => void;
+}
 
-function formatBonus(goal: StreakGoal): string {
-  if (goal.rewardType === "money_eur") {
-    return `+${Number(goal.rewardAmount).toFixed(2).replace(".", ",")} €`;
+const DEFAULT_MILESTONES = [7, 14, 30];
+
+function normalizeStreakRewardType(
+  value: RewardType | string | undefined
+): StreakRewardType {
+  return value === "money_eur" ? "money_eur" : "screen_time_min";
+}
+
+function formatBonus(rewardType: RewardType, amount: number): string {
+  if (rewardType === "money_eur") {
+    return new Intl.NumberFormat("de-DE", {
+      style: "currency",
+      currency: "EUR",
+    }).format(amount);
   }
-  return `+${Math.round(goal.rewardAmount)} Min.`;
+  return `${Math.round(amount)} Min.`;
+}
+
+function parseMilestonesInput(raw: string, fallbackTarget: number): number[] {
+  const parsed = raw
+    .split(",")
+    .map((part) => Math.round(Number(part.trim())))
+    .filter((n) => Number.isFinite(n) && n >= 1 && n <= 365);
+
+  const unique = Array.from(new Set([...parsed, fallbackTarget])).sort(
+    (a, b) => a - b
+  );
+  return unique.length > 0 ? unique : DEFAULT_MILESTONES;
+}
+
+function getMilestoneReward(
+  goal: StreakGoalWithMilestones,
+  days: number
+): StreakMilestoneReward {
+  const explicit = goal.milestoneRewards?.[days];
+  if (explicit && Number(explicit.rewardAmount) > 0) {
+    const rewardType = normalizeStreakRewardType(explicit.rewardType);
+    return {
+      rewardType,
+      rewardAmount:
+        rewardType === "money_eur"
+          ? Number(Number(explicit.rewardAmount).toFixed(2))
+          : Math.round(Number(explicit.rewardAmount)),
+    };
+  }
+  const factor = days >= 30 ? 3 : days >= 14 ? 2 : 1;
+  return {
+    rewardType: goal.rewardType,
+    rewardAmount:
+      goal.rewardType === "money_eur"
+        ? Number((goal.rewardAmount * factor).toFixed(2))
+        : Math.round(goal.rewardAmount * factor),
+  };
 }
 
 export function StreakGoalsCard({
@@ -28,233 +104,518 @@ export function StreakGoalsCard({
   onSaveGoal,
   onDeleteGoal,
   onClaimBonus,
+  onClaimMilestone,
 }: StreakGoalsCardProps) {
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [title, setTitle] = useState("");
-  const [targetDays, setTargetDays] = useState("7");
-  const [taskId, setTaskId] = useState<string>("");
-  const [rewardType, setRewardType] = useState<"money_eur" | "screen_time_min">(
-    "money_eur"
+  const [editingGoal, setEditingGoal] = useState<StreakGoalWithMilestones | null>(
+    null
   );
-  const [rewardAmount, setRewardAmount] = useState("5");
-  const [showForm, setShowForm] = useState(false);
+  const [milestonesText, setMilestonesText] = useState<string>("7, 14, 30");
+  const [draftRewards, setDraftRewards] = useState<
+    Record<number, StreakMilestoneReward>
+  >({});
+  const [creating, setCreating] = useState(false);
 
-  const streakTasks = useMemo(
-    () => tasks.filter((t) => t.streak?.enabled),
-    [tasks]
+  const taskById = useMemo(() => {
+    const map = new Map<string, ChoreTask>();
+    for (const t of tasks) {
+      map.set(t.id, t);
+    }
+    return map;
+  }, [tasks]);
+
+  const goals = useMemo<StreakGoalWithMilestones[]>(
+    () =>
+      streakGoals.map((g) => ({
+        ...g,
+        rewardType: normalizeStreakRewardType(g.rewardType),
+      })),
+    [streakGoals]
   );
 
-  function startCreate() {
-    setEditingId(null);
-    setTitle("");
-    setTargetDays("7");
-    setTaskId("");
-    setRewardType("money_eur");
-    setRewardAmount("5");
-    setShowForm(true);
-  }
+  const draftMilestones = useMemo(() => {
+    if (!editingGoal) return DEFAULT_MILESTONES;
+    return parseMilestonesInput(milestonesText, editingGoal.targetDays || 7);
+  }, [editingGoal, milestonesText]);
 
-  function startEdit(goal: StreakGoal) {
-    setEditingId(goal.id);
-    setTitle(goal.title);
-    setTargetDays(String(goal.targetDays));
-    setTaskId(goal.taskId ?? "");
-    setRewardType(goal.rewardType);
-    setRewardAmount(String(goal.rewardAmount));
-    setShowForm(true);
-  }
-
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = title.trim();
-    if (!trimmed) return;
-    const parsedDays = Math.max(1, Math.round(Number(targetDays) || 7));
-    const parsedAmount =
-      rewardType === "money_eur"
-        ? Math.max(0.5, Number((Number(rewardAmount) || 5).toFixed(2)))
-        : Math.max(1, Math.round(Number(rewardAmount) || 30));
-
-    onSaveGoal({
-      ...(editingId ? { id: editingId } : {}),
-      title: trimmed,
-      targetDays: parsedDays,
-      taskId: taskId || undefined,
-      rewardType,
-      rewardAmount: parsedAmount,
-      active: true,
-    });
-
-    setShowForm(false);
-    setEditingId(null);
-  }
-
-  function getProgress(goal: StreakGoal): { current: number; taskTitle?: string } {
-    if (goal.taskId) {
-      const linked = tasks.find((t) => t.id === goal.taskId);
-      if (linked?.streak?.enabled) {
-        return { current: linked.streak.count ?? 0, taskTitle: linked.title };
+  function buildRewardMap(
+    daysList: number[],
+    baseType: StreakRewardType,
+    baseAmount: number,
+    existing?: Record<number, StreakMilestoneReward>
+  ): Record<number, StreakMilestoneReward> {
+    const map: Record<number, StreakMilestoneReward> = {};
+    for (const days of daysList) {
+      const prev = existing?.[days];
+      if (prev && Number(prev.rewardAmount) > 0) {
+        map[days] = {
+          rewardType: normalizeStreakRewardType(prev.rewardType),
+          rewardAmount: Number(prev.rewardAmount),
+        };
+      } else {
+        const factor = days >= 30 ? 3 : days >= 14 ? 2 : 1;
+        map[days] = {
+          rewardType: baseType,
+          rewardAmount:
+            baseType === "money_eur"
+              ? Number((baseAmount * factor).toFixed(2))
+              : Math.round(baseAmount * factor),
+        };
       }
     }
-    return { current: child.streakDays ?? 0 };
+    return map;
+  }
+
+  function openNewGoal() {
+    setCreating(true);
+    setMilestonesText("7, 14, 30");
+    const initial: StreakGoalWithMilestones = {
+      id: "",
+      title: "",
+      targetDays: 7,
+      taskId: undefined,
+      rewardType: "screen_time_min",
+      rewardAmount: 15,
+      active: true,
+      milestones: DEFAULT_MILESTONES,
+      claimedMilestones: [],
+    };
+    setEditingGoal(initial);
+    setDraftRewards(
+      buildRewardMap(DEFAULT_MILESTONES, "screen_time_min", 15)
+    );
+  }
+
+  function openEditGoal(goal: StreakGoalWithMilestones) {
+    setCreating(false);
+    const ms =
+      goal.milestones && goal.milestones.length > 0
+        ? goal.milestones
+        : DEFAULT_MILESTONES;
+    const baseType = normalizeStreakRewardType(goal.rewardType);
+    setMilestonesText(ms.join(", "));
+    setEditingGoal({ ...goal, rewardType: baseType, milestones: ms });
+    setDraftRewards(
+      buildRewardMap(ms, baseType, goal.rewardAmount, goal.milestoneRewards)
+    );
+  }
+
+  function handleSave() {
+    if (!editingGoal) return;
+    const title = editingGoal.title.trim();
+    if (!title) return;
+
+    const targetDays = Math.max(
+      1,
+      Math.round(Number(editingGoal.targetDays) || 7)
+    );
+    const rewardType = normalizeStreakRewardType(editingGoal.rewardType);
+    const rewardAmount =
+      rewardType === "money_eur"
+        ? Math.max(0.5, Number(Number(editingGoal.rewardAmount).toFixed(2)))
+        : Math.max(1, Math.round(Number(editingGoal.rewardAmount) || 15));
+
+    const milestones = parseMilestonesInput(milestonesText, targetDays);
+    const milestoneRewards = buildRewardMap(
+      milestones,
+      rewardType,
+      rewardAmount,
+      draftRewards
+    );
+
+    onSaveGoal({
+      id: creating ? undefined : editingGoal.id || undefined,
+      title,
+      targetDays,
+      taskId: editingGoal.taskId || undefined,
+      rewardType,
+      rewardAmount,
+      active: editingGoal.active ?? true,
+      claimedAt: editingGoal.claimedAt,
+      milestones,
+      claimedMilestones: editingGoal.claimedMilestones ?? [],
+      milestoneRewards,
+    });
+    setEditingGoal(null);
+    setCreating(false);
   }
 
   return (
-    <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
+    <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-slate-100">Streak-Ziele</h2>
+          <h2 className="text-sm font-semibold text-slate-100">
+            Streak-Ziele für {child.name}
+          </h2>
           <p className="text-xs text-slate-400">
-            Serien-Ziele für {child.name} (optional an eine Aufgabe gekoppelt).
+            Individuelle Boni pro Meilenstein – nach dem letzten Zyklus startet automatisch ein neuer Lauf.
           </p>
         </div>
+
         {isParent && (
           <button
             type="button"
-            onClick={showForm ? () => setShowForm(false) : startCreate}
-            className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+            onClick={openNewGoal}
+            className="rounded border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
           >
-            {showForm ? "Abbrechen" : "+ Streak-Ziel"}
+            + Ziel anlegen
           </button>
         )}
       </div>
 
-      {isParent && showForm && (
-        <form
-          onSubmit={handleSubmit}
-          className="grid gap-2.5 rounded-xl border border-slate-800 bg-slate-950/80 p-3 sm:grid-cols-2"
-        >
-          <input
-            type="text"
-            required
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Titel (z. B. 7 Tage Zähneputzen)"
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
-          />
-          <select
-            value={taskId}
-            onChange={(e) => setTaskId(e.target.value)}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
-          >
-            <option value="">Gesamt-Streak ({child.name})</option>
-            {streakTasks.map((t) => (
-              <option key={t.id} value={t.id}>
-                Aufgabe: {t.title} ({t.streak?.count ?? 0} Tage)
-              </option>
-            ))}
-          </select>
-          <input
-            type="number"
-            min={1}
-            max={365}
-            value={targetDays}
-            onChange={(e) => setTargetDays(e.target.value)}
-            placeholder="Ziel-Tage"
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              value={rewardType}
-              onChange={(e) =>
-                setRewardType(e.target.value as "money_eur" | "screen_time_min")
-              }
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
-            >
-              <option value="money_eur">Bonus (€)</option>
-              <option value="screen_time_min">Spielzeit (Min.)</option>
-            </select>
-            <input
-              type="number"
-              min={rewardType === "money_eur" ? 0.5 : 1}
-              step={rewardType === "money_eur" ? 0.5 : 5}
-              value={rewardAmount}
-              onChange={(e) => setRewardAmount(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
-            />
-          </div>
-          <div className="flex justify-end gap-2 sm:col-span-2">
-            <button
-              type="submit"
-              className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-            >
-              {editingId ? "Aktualisieren" : "Speichern"}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {streakGoals.length === 0 ? (
-        <p className="text-xs text-slate-400">Noch keine Streak-Ziele angelegt.</p>
+      {goals.length === 0 ? (
+        <p className="mt-3 text-xs text-slate-400">
+          Noch keine Streak-Ziele aktiv. Übernimm eine Vorlage mit Streak aus dem Katalog oder lege ein Ziel an.
+        </p>
       ) : (
-        <div className="space-y-2">
-          {streakGoals.map((goal) => {
-            const { current, taskTitle } = getProgress(goal);
-            const pct = Math.min(100, Math.round((current / goal.targetDays) * 100));
-            const reached = current >= goal.targetDays;
-            const claimed = Boolean(goal.claimedAt);
+        <div className="mt-3 space-y-2.5">
+          {goals.map((goal) => {
+            const linkedTask = goal.taskId ? taskById.get(goal.taskId) : undefined;
+            const currentCount = linkedTask?.streak?.enabled
+              ? linkedTask.streak.count
+              : child.streakDays;
+
+            const milestones = Array.from(
+              new Set([
+                ...(goal.milestones && goal.milestones.length > 0
+                  ? goal.milestones
+                  : DEFAULT_MILESTONES),
+                goal.targetDays,
+              ])
+            ).sort((a, b) => a - b);
+
+            const claimedSet = new Set(goal.claimedMilestones ?? []);
+            const maxMilestone = milestones[milestones.length - 1] ?? goal.targetDays;
+            const progressPct = Math.min(
+              100,
+              Math.round((currentCount / Math.max(1, maxMilestone)) * 100)
+            );
+            const canClaimBase = !goal.claimedAt && currentCount >= goal.targetDays;
 
             return (
               <div
                 key={goal.id}
-                className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3"
+                className="rounded-lg border border-slate-800 bg-slate-950/70 p-3"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-medium text-slate-100">{goal.title}</p>
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                        {formatBonus(goal)}
+                      <span className="text-sm font-medium text-slate-100">
+                        {goal.title}
                       </span>
-                      {claimed && (
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
-                          Ausgezahlt
-                        </span>
-                      )}
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
+                        {currentCount} / {goal.targetDays} Tage
+                      </span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                        Basis: {formatBonus(goal.rewardType, goal.rewardAmount)}
+                      </span>
                     </div>
-                    <p className="text-xs text-slate-400">
-                      {current} / {goal.targetDays} Tage
-                      {taskTitle ? ` · Task: ${taskTitle}` : " · Gesamt-Streak"}
-                    </p>
+                    {linkedTask && (
+                      <p className="text-[11px] text-slate-500">
+                        Verknüpft mit: {linkedTask.title}
+                      </p>
+                    )}
                   </div>
 
-                  {isParent && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {reached && !claimed && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {canClaimBase && (
+                      <button
+                        type="button"
+                        onClick={() => onClaimBonus(goal.id)}
+                        className="rounded bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                      >
+                        Bonus holen
+                      </button>
+                    )}
+                    {isParent && (
+                      <>
                         <button
                           type="button"
-                          onClick={() => onClaimBonus(goal.id)}
-                          className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
+                          onClick={() => openEditGoal(goal)}
+                          className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800"
                         >
-                          Bonus auszahlen
+                          Bearbeiten
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => startEdit(goal)}
-                        className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:border-slate-500"
-                      >
-                        Bearbeiten
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteGoal(goal.id)}
-                        className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
-                      >
-                        Löschen
-                      </button>
-                    </div>
-                  )}
+                        <button
+                          type="button"
+                          onClick={() => onDeleteGoal(goal.id)}
+                          className="rounded border border-rose-500/40 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/15"
+                        >
+                          Löschen
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                   <div
                     className="h-full rounded-full bg-emerald-400 transition-all"
-                    style={{ width: `${pct}%` }}
+                    style={{ width: `${progressPct}%` }}
                   />
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {milestones.map((days) => {
+                    const isClaimed = claimedSet.has(days);
+                    const isReached = currentCount >= days;
+                    const reward = getMilestoneReward(goal, days);
+                    const amountLabel = formatBonus(
+                      reward.rewardType,
+                      reward.rewardAmount
+                    );
+
+                    if (isClaimed) {
+                      return (
+                        <span
+                          key={days}
+                          className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300"
+                        >
+                          {days}d ✓
+                        </span>
+                      );
+                    }
+
+                    if (isReached && isParent && onClaimMilestone) {
+                      return (
+                        <button
+                          key={days}
+                          type="button"
+                          onClick={() => onClaimMilestone(goal.id, days)}
+                          className="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                        >
+                          {days}d holen ({amountLabel})
+                        </button>
+                      );
+                    }
+
+                    return (
+                      <span
+                        key={days}
+                        className={`rounded border px-2 py-0.5 text-[11px] ${
+                          isReached
+                            ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                            : "border-slate-800 bg-slate-900 text-slate-400"
+                        }`}
+                      >
+                        {days}d ({amountLabel})
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {editingGoal && isParent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-100">
+                {creating ? "Streak-Ziel anlegen" : "Streak-Ziel bearbeiten"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingGoal(null);
+                  setCreating(false);
+                }}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                Schließen
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-300">Titel</span>
+                <input
+                  type="text"
+                  value={editingGoal.title}
+                  onChange={(e) =>
+                    setEditingGoal({ ...editingGoal, title: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+              </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-300">Basis-Ziel (Tage)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={editingGoal.targetDays}
+                    onChange={(e) =>
+                      setEditingGoal({
+                        ...editingGoal,
+                        targetDays: Math.max(1, Number(e.target.value) || 7),
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-300">Meilensteine (Komma)</span>
+                  <input
+                    type="text"
+                    value={milestonesText}
+                    onChange={(e) => setMilestonesText(e.target.value)}
+                    placeholder="7, 14, 30"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  />
+                </label>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-300">Basis-Bonus-Typ</span>
+                  <select
+                    value={editingGoal.rewardType}
+                    onChange={(e) =>
+                      setEditingGoal({
+                        ...editingGoal,
+                        rewardType: normalizeStreakRewardType(e.target.value),
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
+                  >
+                    <option value="screen_time_min">Spielzeit (Min.)</option>
+                    <option value="money_eur">Bonus-Geld (€)</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-300">Basis-Betrag</span>
+                  <input
+                    type="number"
+                    min={0.5}
+                    step={editingGoal.rewardType === "money_eur" ? "0.5" : "1"}
+                    value={editingGoal.rewardAmount}
+                    onChange={(e) =>
+                      setEditingGoal({
+                        ...editingGoal,
+                        rewardAmount: Number(e.target.value),
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <p className="text-xs font-medium text-slate-200">
+                  Boni pro Meilenstein
+                </p>
+                {draftMilestones.map((days) => {
+                  const fallbackFactor = days >= 30 ? 3 : days >= 14 ? 2 : 1;
+                  const current = draftRewards[days] ?? {
+                    rewardType: editingGoal.rewardType,
+                    rewardAmount:
+                      editingGoal.rewardType === "money_eur"
+                        ? Number(
+                            (editingGoal.rewardAmount * fallbackFactor).toFixed(2)
+                          )
+                        : Math.round(editingGoal.rewardAmount * fallbackFactor),
+                  };
+
+                  return (
+                    <div
+                      key={days}
+                      className="grid grid-cols-[64px_1fr_110px] items-center gap-2"
+                    >
+                      <span className="text-xs font-medium text-amber-300">
+                        {days} Tage
+                      </span>
+                      <select
+                        value={current.rewardType}
+                        onChange={(e) => {
+                          const nextType = normalizeStreakRewardType(
+                            e.target.value
+                          );
+                          setDraftRewards((prev) => ({
+                            ...prev,
+                            [days]: {
+                              rewardType: nextType,
+                              rewardAmount: current.rewardAmount,
+                            },
+                          }));
+                        }}
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-100"
+                      >
+                        <option value="screen_time_min">Spielzeit (Min.)</option>
+                        <option value="money_eur">Bonus-Geld (€)</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={0.5}
+                        step={current.rewardType === "money_eur" ? "0.5" : "1"}
+                        value={current.rewardAmount}
+                        onChange={(e) =>
+                          setDraftRewards((prev) => ({
+                            ...prev,
+                            [days]: {
+                              rewardType: current.rewardType,
+                              rewardAmount: Number(e.target.value),
+                            },
+                          }))
+                        }
+                        className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-300">
+                  Aufgabe verknüpfen (optional)
+                </span>
+                <select
+                  value={editingGoal.taskId ?? ""}
+                  onChange={(e) =>
+                    setEditingGoal({
+                      ...editingGoal,
+                      taskId: e.target.value || undefined,
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
+                >
+                  <option value="">Kein Task (Gesamt-Streak)</option>
+                  {tasks
+                    .filter((t) => t.streak?.enabled)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title} ({t.streak?.count ?? 0}d)
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingGoal(null);
+                  setCreating(false);
+                }}
+                className="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                Speichern
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>
