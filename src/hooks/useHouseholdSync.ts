@@ -9,15 +9,58 @@ import {
 } from "@/lib/householdDb";
 import { sanitizeHouseholdState, sanitizeWishGoals } from "@/lib/householdFormat";
 import { getSupabaseClient } from "@/lib/supabase";
-import { HouseholdState } from "@/types/household";
+import { FamilyMember, HouseholdState } from "@/types/household";
 
 const STORAGE_KEY = "familien_haushalt_v2";
+const WRITE_SETTLE_MS = 2500;
 
 export type SyncStatus = "local" | "syncing" | "live" | "error";
 
+function mergeMembersPreservingBalances(
+  incomingMembers: FamilyMember[],
+  localMembers: FamilyMember[],
+  preferLocalBalances: boolean
+): FamilyMember[] {
+  const base = incomingMembers.length > 0 ? incomingMembers : localMembers;
+  const localById = new Map(localMembers.map((m) => [m.id, m]));
+
+  return base.map((member) => {
+    if (member.role === "parent") {
+      return {
+        ...member,
+        screenTimeBalanceMin: 0,
+        moneyBalanceEur: 0,
+        streakDays: 0,
+      };
+    }
+
+    const local = localById.get(member.id);
+    if (!local || !preferLocalBalances) {
+      return member;
+    }
+
+    return {
+      ...member,
+      screenTimeBalanceMin: Math.max(
+        Number(member.screenTimeBalanceMin) || 0,
+        Number(local.screenTimeBalanceMin) || 0
+      ),
+      moneyBalanceEur: Math.max(
+        Number(member.moneyBalanceEur) || 0,
+        Number(local.moneyBalanceEur) || 0
+      ),
+      streakDays: Math.max(
+        Number(member.streakDays) || 0,
+        Number(local.streakDays) || 0
+      ),
+    };
+  });
+}
+
 function mergePreservingExtras(
   incoming: HouseholdState,
-  fallback: HouseholdState
+  fallback: HouseholdState,
+  preferLocalBalances = false
 ): HouseholdState {
   const cleaned = sanitizeHouseholdState(incoming) ?? incoming;
   const fallbackGoals = sanitizeWishGoals(fallback.wishGoals, fallback.wishGoal);
@@ -26,8 +69,15 @@ function mergePreservingExtras(
   const resolvedGoals =
     incomingGoals.length >= fallbackGoals.length ? incomingGoals : fallbackGoals;
 
+  const mergedMembers = mergeMembersPreservingBalances(
+    cleaned.members ?? [],
+    fallback.members ?? [],
+    preferLocalBalances
+  );
+
   return {
     ...cleaned,
+    members: mergedMembers,
     customTemplates:
       cleaned.customTemplates && cleaned.customTemplates.length > 0
         ? cleaned.customTemplates
@@ -71,7 +121,7 @@ export function useHouseholdSync(cloudEnabled: boolean) {
         const raw = window.localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw) as HouseholdState;
-          const merged = mergePreservingExtras(parsed, INITIAL_HOUSEHOLD_STATE);
+          const merged = mergePreservingExtras(parsed, INITIAL_HOUSEHOLD_STATE, false);
           if (!cancelled) {
             stateRef.current = merged;
             setState(merged);
@@ -94,14 +144,25 @@ export function useHouseholdSync(cloudEnabled: boolean) {
     const client = getSupabaseClient();
     if (!cloudEnabled || !client) return;
     if (syncInFlightRef.current || pendingWritesRef.current > 0) return;
-    if (Date.now() - lastLocalWriteAtRef.current < 1200) return;
+
+    const elapsedSinceWrite = Date.now() - lastLocalWriteAtRef.current;
+    if (elapsedSinceWrite < 1200) return;
 
     syncInFlightRef.current = true;
     try {
+      await writeQueueRef.current;
+      if (pendingWritesRef.current > 0) return;
+
       const remote = await fetchHouseholdFromSupabase(client);
       if (!remote || pendingWritesRef.current > 0) return;
 
-      const merged = mergePreservingExtras(remote, stateRef.current);
+      const preferLocalBalances =
+        Date.now() - lastLocalWriteAtRef.current < WRITE_SETTLE_MS;
+      const merged = mergePreservingExtras(
+        remote,
+        stateRef.current,
+        preferLocalBalances
+      );
       applyLocalState(merged);
       setSyncError("");
       setSyncStatus("live");
@@ -133,9 +194,16 @@ export function useHouseholdSync(cloudEnabled: boolean) {
       });
 
       try {
+        await writeQueueRef.current;
         const remote = await fetchHouseholdFromSupabase(client);
         if (!active || !remote) return;
-        const merged = mergePreservingExtras(remote, stateRef.current);
+        const preferLocalBalances =
+          Date.now() - lastLocalWriteAtRef.current < WRITE_SETTLE_MS;
+        const merged = mergePreservingExtras(
+          remote,
+          stateRef.current,
+          preferLocalBalances
+        );
         applyLocalState(merged);
         setSyncError("");
         setSyncStatus("live");
@@ -153,7 +221,7 @@ export function useHouseholdSync(cloudEnabled: boolean) {
       if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
       reloadTimerRef.current = setTimeout(() => {
         void reloadFromCloud();
-      }, 400);
+      }, 600);
     });
 
     return () => {

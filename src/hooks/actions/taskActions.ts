@@ -81,10 +81,17 @@ export function applyApproveTask(
   if (!task || task.status === "approved") return prev;
 
   const todayKey = now.slice(0, 10);
+  const childMember = prev.members.find((m) => m.role === "child");
+
   const candidateId =
-    task.completedById ?? (task.assigneeId !== "any" ? task.assigneeId : "mia");
-  const beneficiary = prev.members.find((m) => m.id === candidateId);
-  const canEarnReward = beneficiary?.role === "child";
+    task.completedById ??
+    (task.assigneeId && task.assigneeId !== "any"
+      ? task.assigneeId
+      : childMember?.id);
+
+  const rawBeneficiary = prev.members.find((m) => m.id === candidateId);
+  const rewardRecipient =
+    rawBeneficiary?.role === "child" ? rawBeneficiary : null;
 
   const streakCounted =
     Boolean(task.streak?.enabled) && task.streak?.lastApprovedDate !== todayKey;
@@ -92,8 +99,13 @@ export function applyApproveTask(
   const nextStreak: TaskStreakConfig | undefined = task.streak?.enabled
     ? {
         ...task.streak,
-        count: canEarnReward && streakCounted ? (task.streak.count ?? 0) + 1 : task.streak.count ?? 0,
-        lastApprovedDate: canEarnReward ? todayKey : task.streak.lastApprovedDate,
+        count:
+          rewardRecipient && streakCounted
+            ? (task.streak.count ?? 0) + 1
+            : task.streak.count ?? 0,
+        lastApprovedDate: rewardRecipient
+          ? todayKey
+          : task.streak.lastApprovedDate,
       }
     : task.streak;
 
@@ -109,6 +121,15 @@ export function applyApproveTask(
       : t
   );
 
+  const addMin =
+    task.rewardType === "screen_time_min" || task.rewardType === "both"
+      ? Number(task.screenTimeMin) || 0
+      : 0;
+  const addEur =
+    task.rewardType === "money_eur" || task.rewardType === "both"
+      ? Number(task.moneyEur) || 0
+      : 0;
+
   return {
     ...prev,
     members: prev.members.map((m) => {
@@ -120,15 +141,8 @@ export function applyApproveTask(
           streakDays: 0,
         };
       }
-      if (!canEarnReward || m.id !== beneficiary.id) return m;
-      const addMin =
-        task.rewardType === "screen_time_min" || task.rewardType === "both"
-          ? task.screenTimeMin
-          : 0;
-      const addEur =
-        task.rewardType === "money_eur" || task.rewardType === "both"
-          ? task.moneyEur
-          : 0;
+      if (!rewardRecipient || m.id !== rewardRecipient.id) return m;
+
       const nextMemberStreak = computeMemberStreakDays(
         nextTasks,
         m.id,
@@ -137,8 +151,10 @@ export function applyApproveTask(
 
       return {
         ...m,
-        screenTimeBalanceMin: m.screenTimeBalanceMin + addMin,
-        moneyBalanceEur: Number((m.moneyBalanceEur + addEur).toFixed(2)),
+        screenTimeBalanceMin: (Number(m.screenTimeBalanceMin) || 0) + addMin,
+        moneyBalanceEur: Number(
+          ((Number(m.moneyBalanceEur) || 0) + addEur).toFixed(2)
+        ),
         streakDays: nextMemberStreak,
       };
     }),
@@ -147,8 +163,8 @@ export function applyApproveTask(
       actorId: actor.id,
       actorName: actor.name,
       category: "task",
-      message: canEarnReward
-        ? `Aufgabe „${task.title}“ freigegeben (Gutschrift an ${beneficiary.name}).`
+      message: rewardRecipient
+        ? `Aufgabe „${task.title}“ freigegeben (+${addMin} Min., +${addEur.toFixed(2).replace(".", ",")} € an ${rewardRecipient.name}).`
         : `Aufgabe „${task.title}“ als erledigt freigegeben (ohne Guthaben).`,
       timestamp: now,
     }),
