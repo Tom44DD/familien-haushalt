@@ -24,7 +24,11 @@ export function useDailyCelebration({
   completedCount,
   resetKeyRef,
 }: UseDailyCelebrationParams) {
-  const [dismissedForKey, setDismissedForKey] = useState<string | null>(null);
+  const [celebrationState, setCelebrationState] = useState<{
+    key: string | null;
+    open: boolean;
+  }>({ key: null, open: false });
+
   const internalKeyRef = useRef<string | null>(null);
   const celebrationKeyRef = resetKeyRef ?? internalKeyRef;
 
@@ -36,23 +40,25 @@ export function useDailyCelebration({
     allDailyDone &&
     (isChildAccount || activeUserId === childId);
 
-  const alreadyStored =
-    typeof window !== "undefined" &&
-    Boolean(window.localStorage.getItem(storageKey));
-
-  const shouldShowCelebration =
-    isEligible && !alreadyStored && dismissedForKey !== storageKey;
-
   useEffect(() => {
     if (!isEligible || typeof window === "undefined") return;
-    if (celebrationKeyRef.current === storageKey) return;
-    if (window.localStorage.getItem(storageKey)) {
+
+    const alreadyCelebrated =
+      celebrationKeyRef.current === storageKey ||
+      Boolean(window.localStorage.getItem(storageKey));
+
+    if (alreadyCelebrated) {
       celebrationKeyRef.current = storageKey;
       return;
     }
 
     celebrationKeyRef.current = storageKey;
-    window.localStorage.setItem(storageKey, "1");
+
+    const timer = window.setTimeout(() => {
+      setCelebrationState((prev) =>
+        prev.key === storageKey ? prev : { key: storageKey, open: true }
+      );
+    }, 0);
 
     if ("Notification" in window && Notification.permission === "granted") {
       try {
@@ -63,6 +69,8 @@ export function useDailyCelebration({
         // Fallback bleibt das Modal
       }
     }
+
+    return () => window.clearTimeout(timer);
   }, [
     isEligible,
     storageKey,
@@ -71,7 +79,18 @@ export function useDailyCelebration({
     celebrationKeyRef,
   ]);
 
-  const closeCelebration = () => setDismissedForKey(storageKey);
+  const closeCelebration = () => {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(storageKey, "1");
+    }
+    celebrationKeyRef.current = storageKey;
+    setCelebrationState({ key: storageKey, open: false });
+  };
 
-  return { showCelebration: shouldShowCelebration, closeCelebration };
+  const showCelebration =
+    isEligible &&
+    celebrationState.key === storageKey &&
+    celebrationState.open;
+
+  return { showCelebration, closeCelebration };
 }
