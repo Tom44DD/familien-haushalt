@@ -23,22 +23,45 @@ export function StreakPauseModal({
   onConfirm,
 }: StreakPauseModalProps) {
   const todayKey = getBerlinTodayKey();
-  const [reason, setReason] = useState(initialReason);
-  const [until, setUntil] = useState(initialUntil);
+  const [reason, setReason] = useState(() => initialReason.trim() || "Urlaub");
+  const [until, setUntil] = useState(() => initialUntil || "");
 
   useEffect(() => {
     if (!open) return;
-    setReason(initialReason || "Urlaub");
-    setUntil(initialUntil || "");
-  }, [open, initialReason, initialUntil]);
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
+  const isUntilInPast = Boolean(until && until < todayKey);
+
+  function handleConfirm() {
+    if (isUntilInPast) return;
+    const normalizedReason = reason.trim() || "Urlaub";
+    onConfirm(normalizedReason, until || undefined);
+  }
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="streak-pause-modal-title"
+    >
       <div className="w-full max-w-md space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-5">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold text-slate-100">{title}</h3>
+          <h3
+            id="streak-pause-modal-title"
+            className="text-base font-semibold text-slate-100"
+          >
+            {title}
+          </h3>
           <button
             type="button"
             onClick={onClose}
@@ -99,6 +122,11 @@ export function StreakPauseModal({
             onChange={(e) => setUntil(e.target.value)}
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
           />
+          {isUntilInPast && (
+            <p className="text-[11px] text-rose-300">
+              Das Enddatum darf nicht vor heute ({todayKey}) liegen.
+            </p>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 pt-1">
@@ -111,10 +139,9 @@ export function StreakPauseModal({
           </button>
           <button
             type="button"
-            onClick={() =>
-              onConfirm(reason.trim() || "Urlaub", until || undefined)
-            }
-            className="rounded bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            onClick={handleConfirm}
+            disabled={isUntilInPast}
+            className="rounded bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
             Pause aktivieren
           </button>

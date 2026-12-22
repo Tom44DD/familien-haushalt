@@ -24,16 +24,27 @@ export function useDailyCelebration({
   completedCount,
   resetKeyRef,
 }: UseDailyCelebrationParams) {
-  const [showCelebration, setShowCelebration] = useState(false);
+  const [dismissedForKey, setDismissedForKey] = useState<string | null>(null);
   const internalKeyRef = useRef<string | null>(null);
   const celebrationKeyRef = resetKeyRef ?? internalKeyRef;
 
-  useEffect(() => {
-    if (!mounted || !allDailyDone || typeof window === "undefined") return;
-    if (!isChildAccount && activeUserId !== childId) return;
+  const todayKey = getBerlinTodayKey();
+  const storageKey = `household:mia-daily-celebrated:${todayKey}`;
 
-    const todayKey = getBerlinTodayKey();
-    const storageKey = `household:mia-daily-celebrated:${todayKey}`;
+  const isEligible =
+    mounted &&
+    allDailyDone &&
+    (isChildAccount || activeUserId === childId);
+
+  const alreadyStored =
+    typeof window !== "undefined" &&
+    Boolean(window.localStorage.getItem(storageKey));
+
+  const shouldShowCelebration =
+    isEligible && !alreadyStored && dismissedForKey !== storageKey;
+
+  useEffect(() => {
+    if (!isEligible || typeof window === "undefined") return;
     if (celebrationKeyRef.current === storageKey) return;
     if (window.localStorage.getItem(storageKey)) {
       celebrationKeyRef.current = storageKey;
@@ -42,7 +53,6 @@ export function useDailyCelebration({
 
     celebrationKeyRef.current = storageKey;
     window.localStorage.setItem(storageKey, "1");
-    setShowCelebration(true);
 
     if ("Notification" in window && Notification.permission === "granted") {
       try {
@@ -54,17 +64,14 @@ export function useDailyCelebration({
       }
     }
   }, [
-    mounted,
-    allDailyDone,
-    isChildAccount,
-    activeUserId,
-    childId,
+    isEligible,
+    storageKey,
     childName,
     completedCount,
     celebrationKeyRef,
   ]);
 
-  const closeCelebration = () => setShowCelebration(false);
+  const closeCelebration = () => setDismissedForKey(storageKey);
 
-  return { showCelebration, closeCelebration };
+  return { showCelebration: shouldShowCelebration, closeCelebration };
 }

@@ -159,6 +159,13 @@ export function StreakGoalsCard({
     return map;
   }, [tasks]);
 
+  const selectableTasks = useMemo(() => {
+    const currentTaskId = editingGoal?.taskId;
+    return tasks.filter(
+      (t) => t.streak?.enabled || (currentTaskId && t.id === currentTaskId)
+    );
+  }, [tasks, editingGoal?.taskId]);
+
   const goals = useMemo<StreakGoalWithMilestones[]>(
     () =>
       streakGoals.map((g) => ({
@@ -595,6 +602,11 @@ export function StreakGoalsCard({
 
       {isParent && pauseTarget && (
         <StreakPauseModal
+          key={
+            pauseTarget.kind === "goal"
+              ? `goal-${pauseTarget.goal.id}-${pauseTarget.goal.pauseReason ?? ""}-${pauseTarget.goal.pausedUntil ?? ""}`
+              : `global-${streakPauseReason}-${streakPausedUntil}`
+          }
           open={true}
           title={
             pauseTarget.kind === "goal"
@@ -905,13 +917,11 @@ export function StreakGoalsCard({
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
                 >
                   <option value="">Kein Task (Gesamt-Streak)</option>
-                  {tasks
-                    .filter((t) => t.streak?.enabled)
-                    .map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.title} ({t.streak?.count ?? 0}d)
-                      </option>
-                    ))}
+                  {selectableTasks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title} ({t.streak?.count ?? 0}d)
+                    </option>
+                  ))}
                 </select>
               </label>
             </div>

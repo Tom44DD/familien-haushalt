@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { CreateTaskInput } from "@/components/CreateTaskForm";
 import type { ChoreTemplate } from "@/data/choreTemplates";
 import type { RewardCatalogItem } from "@/data/rewardCatalog";
@@ -251,7 +251,10 @@ export function useHouseholdActions({
   onResetNotice,
 }: UseHouseholdActionsParams) {
   const latestStateRef = useRef(state);
-  latestStateRef.current = state;
+
+  useEffect(() => {
+    latestStateRef.current = state;
+  }, [state]);
 
   const actor = useMemo(
     () => ({ id: activeUser.id, name: activeUser.name }),
@@ -444,7 +447,7 @@ export function useHouseholdActions({
 
   const changeGlobalStreakScheduleMode = useCallback(
     (mode: StreakScheduleMode) =>
-      runParent((prev, now) => {
+      runParent((prev) => {
         const normalized = normalizeScheduleMode(mode);
         const updatedGoals = (prev.streakGoals ?? []).map((g) => ({
           ...g,
