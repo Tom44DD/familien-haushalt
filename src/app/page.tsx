@@ -30,7 +30,13 @@ import { fetchLinkedMemberSession } from "@/lib/householdDb";
 import { mapEmailToMemberId } from "@/lib/householdAuthMap";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
 import { getBerlinTodayKey, isPauseActive } from "@/lib/streakPause";
-import type { Cadence, ChoreTask, FamilyMember, Role, StreakGoal } from "@/types/household";
+import {
+  collectExpiredPauseTargets,
+  type GoalWithPause,
+  isTaskStreakPausedNow,
+  type TaskWithPause,
+} from "@/lib/streakPauseState";
+import type { Cadence, ChoreTask, FamilyMember, Role } from "@/types/household";
 
 const emptySubscribe = () => () => {};
 const DEFAULT_TEMPLATE_AREA: ChoreTemplate["area"] =
@@ -84,40 +90,6 @@ function isOpenForAllTask(task: ChoreTask): boolean {
     return true;
   }
   return false;
-}
-
-type TaskWithPause = ChoreTask & {
-  streak?: ChoreTask["streak"] & { pausedUntil?: string };
-};
-
-type GoalWithPause = StreakGoal & {
-  paused?: boolean;
-  pausedUntil?: string;
-};
-
-function isTaskStreakPausedNow(
-  task: ChoreTask,
-  globalPaused: boolean,
-  globalPausedUntil: string | undefined,
-  streakGoals: GoalWithPause[],
-  todayKey: string
-): boolean {
-  if (isPauseActive(globalPaused, globalPausedUntil, todayKey)) return true;
-
-  const normalizedTitle = (task.title ?? "").trim().toLowerCase();
-  const pausedByGoal = streakGoals.some((goal) => {
-    if (!isPauseActive(goal.paused, goal.pausedUntil, todayKey)) return false;
-    if (goal.taskId && goal.taskId === task.id) return true;
-    return (
-      Boolean(normalizedTitle) &&
-      (goal.title ?? "").trim().toLowerCase() === normalizedTitle
-    );
-  });
-  if (pausedByGoal) return true;
-
-  const streak = (task as TaskWithPause).streak;
-  if (!streak?.enabled) return false;
-  return isPauseActive(streak.paused, streak.pausedUntil, todayKey);
 }
 
 export default function HomePage() {
@@ -258,39 +230,19 @@ export default function HomePage() {
     if (!mounted) return;
 
     const todayKey = getBerlinTodayKey();
-    const globalPauseActive = isPauseActive(
-      Boolean(state.streakPaused),
+    const {
+      globalPauseActive,
+      expiredGlobalPause,
+      expiredGoalIds,
+      expiredTaskIds,
+      hasExpiredPause,
+    } = collectExpiredPauseTargets({
+      globalPaused: Boolean(state.streakPaused),
       globalPausedUntil,
-      todayKey
-    );
-
-    const expiredGlobalPause =
-      Boolean(state.streakPaused) &&
-      Boolean(globalPausedUntil) &&
-      !globalPauseActive;
-
-    const expiredGoalIds = (state.streakGoals ?? [])
-      .filter((g) => {
-        const gWithUntil = g as GoalWithPause;
-        return (
-          Boolean(gWithUntil.paused) &&
-          Boolean(gWithUntil.pausedUntil) &&
-          !isPauseActive(gWithUntil.paused, gWithUntil.pausedUntil, todayKey)
-        );
-      })
-      .map((g) => g.id);
-
-    const expiredTaskIds = state.tasks
-      .filter((t) => {
-        const s = (t as TaskWithPause).streak;
-        return (
-          Boolean(s?.enabled) &&
-          Boolean(s?.paused) &&
-          Boolean(s?.pausedUntil) &&
-          !isPauseActive(s?.paused, s?.pausedUntil, todayKey)
-        );
-      })
-      .map((t) => t.id);
+      streakGoals: streakGoalsWithPause,
+      tasks: state.tasks,
+      todayKey,
+    });
 
     const resetOptions = {
       globalPaused: globalPauseActive,
@@ -319,8 +271,6 @@ export default function HomePage() {
       new Date(),
       resetOptions
     );
-    const hasExpiredPause =
-      expiredGlobalPause || expiredGoalIds.length > 0 || expiredTaskIds.length > 0;
 
     if (resetCount === 0 && !hasExpiredPause) return;
 
@@ -433,7 +383,7 @@ export default function HomePage() {
   }, [
     mounted,
     state.tasks,
-    state.streakGoals,
+    streakGoalsWithPause,
     state.streakPaused,
     globalPausedUntil,
     state.streakScheduleMode,
