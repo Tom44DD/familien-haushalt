@@ -2,10 +2,29 @@ import { NextResponse } from "next/server";
 import { sendNotification, setVapidDetails } from "web-push";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
+type StreakLike = {
+  enabled?: boolean;
+  paused?: boolean;
+  pausedUntil?: string;
+};
+
 type TaskLike = {
   cadence?: string;
   status?: string;
   assigneeId?: string;
+  streak?: StreakLike;
+};
+
+type StreakGoalLike = {
+  paused?: boolean;
+  pausedUntil?: string;
+};
+
+type HouseholdStateLike = {
+  tasks?: TaskLike[];
+  streakGoals?: StreakGoalLike[];
+  streakPaused?: boolean;
+  streakPausedUntil?: string;
 };
 
 type NotifyBody =
@@ -55,8 +74,31 @@ function getBerlinTodayKey(): string {
   }).format(new Date());
 }
 
+function isPauseActive(
+  paused: boolean | undefined,
+  pausedUntil: string | undefined,
+  todayKey: string
+): boolean {
+  if (!paused) return false;
+  if (!pausedUntil) return true;
+  return todayKey <= pausedUntil;
+}
+
+function isTaskStreakPausedNow(
+  task: TaskLike,
+  rawState: HouseholdStateLike,
+  todayKey: string
+): boolean {
+  const streak = task.streak;
+  if (!streak?.enabled) return false;
+  if (isPauseActive(rawState.streakPaused, rawState.streakPausedUntil, todayKey)) {
+    return true;
+  }
+  return isPauseActive(streak.paused, streak.pausedUntil, todayKey);
+}
+
 const VAPID_PUBLIC = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
-const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
+const VAPID_PRIVATE = process.env.NEXT_PUBLIC_VAPID_PRIVATE_KEY ?? "";
 const VAPID_SUBJECT = normalizeVapidSubject(
   process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
 );
@@ -100,7 +142,8 @@ async function isAuthorized(
 async function verifyDailyTasksCompleted(
   supabase: SupabaseClient,
   householdId: string,
-  memberId: string
+  memberId: string,
+  dateKey: string
 ): Promise<{ verified: boolean; count: number }> {
   const { data, error } = await supabase
     .from("household_state")
@@ -112,11 +155,12 @@ async function verifyDailyTasksCompleted(
     return { verified: false, count: 0 };
   }
 
-  const rawState = data.state as { tasks?: TaskLike[] };
+  const rawState = data.state as HouseholdStateLike;
   const dailyTasks = (rawState.tasks ?? []).filter(
     (t) =>
       t.cadence === "daily" &&
-      (t.assigneeId === memberId || t.assigneeId === "any")
+      (t.assigneeId === memberId || t.assigneeId === "any") &&
+      !isTaskStreakPausedNow(t, rawState, dateKey)
   );
 
   if (dailyTasks.length === 0) {
@@ -202,7 +246,8 @@ export async function POST(req: Request) {
       const check = await verifyDailyTasksCompleted(
         supabase,
         householdId,
-        memberId
+        memberId,
+        dateKey
       );
       if (!check.verified) {
         return NextResponse.json(

@@ -16,11 +16,12 @@ import {
   RewardRedemption,
   RewardType,
   StreakGoal,
+  StreakScheduleMode,
   TaskStatus,
   WishGoal,
 } from "@/types/household";
 
-export const HOUSEHOLD_STORAGE_KEY = "familien-haushalt-state-v1";
+export const HOUSEHOLD_STORAGE_KEY = "familien_haushalt_v2";
 export const HOUSEHOLD_STATE_ID = "default";
 
 export interface LinkedMemberSession {
@@ -78,6 +79,19 @@ type HouseholdMetaRow = {
   wish_goals?: WishGoal[] | null;
   wish_goal?: WishGoal | null;
   streak_goals?: StreakGoal[] | null;
+  streak_paused?: boolean | null;
+  streak_pause_reason?: string | null;
+  streak_paused_at?: string | null;
+  streak_paused_until?: string | null;
+  streak_schedule_mode?: StreakScheduleMode | null;
+};
+
+type HouseholdStateWithPause = HouseholdState & {
+  streakPaused?: boolean;
+  streakPauseReason?: string;
+  streakPausedAt?: string;
+  streakPausedUntil?: string;
+  streakScheduleMode?: StreakScheduleMode;
 };
 
 function normalizeRedemptionStatus(value: unknown): RedemptionStatus {
@@ -97,6 +111,11 @@ function normalizeStringArray(value: unknown): string[] {
     result.push(trimmed);
   }
   return result;
+}
+
+function normalizeScheduleMode(value: unknown): StreakScheduleMode | undefined {
+  if (value === "weekdays" || value === "daily") return value;
+  return undefined;
 }
 
 function normalizeActivityLog(value: unknown): ActivityLogEntry[] {
@@ -209,9 +228,9 @@ export function loadLocalHouseholdState(): HouseholdState {
     if (!raw) {
       return createEmptyState();
     }
-    const parsed = JSON.parse(raw) as Partial<HouseholdState> &
+    const parsed = JSON.parse(raw) as Partial<HouseholdStateWithPause> &
       Record<string, unknown>;
-    const sanitized = sanitizeHouseholdState(parsed);
+    const sanitized = sanitizeHouseholdState(parsed) as HouseholdStateWithPause | null;
     if (!sanitized) {
       return createEmptyState();
     }
@@ -234,7 +253,7 @@ export function loadLocalHouseholdState(): HouseholdState {
         parsed.hiddenTemplateIds ?? parsed.hidden_template_ids
       ).filter((id) => !deletedSet.has(id)),
       deletedTemplateIds,
-    };
+    } as HouseholdState;
   } catch {
     return createEmptyState();
   }
@@ -243,12 +262,13 @@ export function loadLocalHouseholdState(): HouseholdState {
 export function saveLocalHouseholdState(state: HouseholdState): void {
   if (typeof window === "undefined") return;
   try {
+    const stateWithPause = state as HouseholdStateWithPause;
     const wishGoals = sanitizeWishGoals(state.wishGoals, state.wishGoal);
-    const streakGoals =
-      sanitizeHouseholdState({
-        ...state,
-        streakGoals: state.streakGoals ?? [],
-      })?.streakGoals ?? [];
+    const sanitized = sanitizeHouseholdState({
+      ...state,
+      streakGoals: state.streakGoals ?? [],
+    }) as HouseholdStateWithPause | null;
+    const streakGoals = sanitized?.streakGoals ?? [];
     const deletedTemplateIds = normalizeStringArray(state.deletedTemplateIds);
     const deletedSet = new Set(deletedTemplateIds);
     const hiddenTemplateIds = normalizeStringArray(state.hiddenTemplateIds).filter(
@@ -268,6 +288,14 @@ export function saveLocalHouseholdState(state: HouseholdState): void {
         wishGoals,
         wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
         streakGoals,
+        streakPaused: sanitized?.streakPaused ?? Boolean(stateWithPause.streakPaused),
+        streakPauseReason:
+          sanitized?.streakPauseReason ?? stateWithPause.streakPauseReason,
+        streakPausedAt: sanitized?.streakPausedAt ?? stateWithPause.streakPausedAt,
+        streakPausedUntil:
+          sanitized?.streakPausedUntil ?? stateWithPause.streakPausedUntil,
+        streakScheduleMode:
+          sanitized?.streakScheduleMode ?? stateWithPause.streakScheduleMode,
       })
     );
   } catch {
@@ -319,7 +347,14 @@ function mapRowsToState(
   hiddenTemplateIds: string[],
   deletedTemplateIds: string[],
   wishGoals: WishGoal[],
-  streakGoals: StreakGoal[]
+  streakGoals: StreakGoal[],
+  pauseMeta?: {
+    streakPaused?: boolean;
+    streakPauseReason?: string;
+    streakPausedAt?: string;
+    streakPausedUntil?: string;
+    streakScheduleMode?: StreakScheduleMode;
+  }
 ): HouseholdState {
   const members: FamilyMember[] = memberRows.map((m) => ({
     id: m.id,
@@ -370,7 +405,22 @@ function mapRowsToState(
     wishGoals,
     wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
     streakGoals,
-  };
+    ...(pauseMeta?.streakPaused !== undefined
+      ? { streakPaused: pauseMeta.streakPaused }
+      : {}),
+    ...(pauseMeta?.streakPauseReason
+      ? { streakPauseReason: pauseMeta.streakPauseReason }
+      : {}),
+    ...(pauseMeta?.streakPausedAt
+      ? { streakPausedAt: pauseMeta.streakPausedAt }
+      : {}),
+    ...(pauseMeta?.streakPausedUntil
+      ? { streakPausedUntil: pauseMeta.streakPausedUntil }
+      : {}),
+    ...(pauseMeta?.streakScheduleMode
+      ? { streakScheduleMode: pauseMeta.streakScheduleMode }
+      : {}),
+  } as HouseholdState;
 }
 
 export async function fetchHouseholdStateFromSupabase(
@@ -402,7 +452,7 @@ export async function fetchHouseholdStateFromSupabase(
     supabase
       .from("household_state")
       .select(
-        "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, hidden_template_ids, deleted_template_ids, wish_goals, wish_goal, streak_goals"
+        "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, hidden_template_ids, deleted_template_ids, wish_goals, wish_goal, streak_goals, streak_paused, streak_pause_reason, streak_paused_at, streak_paused_until, streak_schedule_mode"
       )
       .eq("id", HOUSEHOLD_STATE_ID)
       .maybeSingle(),
@@ -426,53 +476,64 @@ export async function fetchHouseholdStateFromSupabase(
 
   let metaRow = (metaRes.error ? null : metaRes.data) as HouseholdMetaRow | null;
   if (metaRes.error) {
-    const withoutDeletedTplMeta = await supabase
+    const withoutPauseMeta = await supabase
       .from("household_state")
       .select(
-        "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, hidden_template_ids, wish_goals, wish_goal, streak_goals"
+        "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, hidden_template_ids, deleted_template_ids, wish_goals, wish_goal, streak_goals"
       )
       .eq("id", HOUSEHOLD_STATE_ID)
       .maybeSingle();
-    if (!withoutDeletedTplMeta.error) {
-      metaRow = withoutDeletedTplMeta.data as HouseholdMetaRow | null;
+    if (!withoutPauseMeta.error) {
+      metaRow = withoutPauseMeta.data as HouseholdMetaRow | null;
     } else {
-      const withoutHiddenTplMeta = await supabase
+      const withoutDeletedTplMeta = await supabase
         .from("household_state")
         .select(
-          "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, wish_goals, wish_goal, streak_goals"
+          "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, hidden_template_ids, wish_goals, wish_goal, streak_goals"
         )
         .eq("id", HOUSEHOLD_STATE_ID)
         .maybeSingle();
-      if (!withoutHiddenTplMeta.error) {
-        metaRow = withoutHiddenTplMeta.data as HouseholdMetaRow | null;
+      if (!withoutDeletedTplMeta.error) {
+        metaRow = withoutDeletedTplMeta.data as HouseholdMetaRow | null;
       } else {
-        const withoutStreakMeta = await supabase
+        const withoutHiddenTplMeta = await supabase
           .from("household_state")
           .select(
-            "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, wish_goals, wish_goal"
+            "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, wish_goals, wish_goal, streak_goals"
           )
           .eq("id", HOUSEHOLD_STATE_ID)
           .maybeSingle();
-        if (!withoutStreakMeta.error) {
-          metaRow = withoutStreakMeta.data as HouseholdMetaRow | null;
+        if (!withoutHiddenTplMeta.error) {
+          metaRow = withoutHiddenTplMeta.data as HouseholdMetaRow | null;
         } else {
-          const fallbackMeta = await supabase
+          const withoutStreakMeta = await supabase
             .from("household_state")
             .select(
-              "id, activity_log, custom_templates, custom_reward_catalog, wish_goals, wish_goal"
+              "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, wish_goals, wish_goal"
             )
             .eq("id", HOUSEHOLD_STATE_ID)
             .maybeSingle();
-          if (!fallbackMeta.error) {
-            metaRow = fallbackMeta.data as HouseholdMetaRow | null;
+          if (!withoutStreakMeta.error) {
+            metaRow = withoutStreakMeta.data as HouseholdMetaRow | null;
           } else {
-            const legacyMeta = await supabase
+            const fallbackMeta = await supabase
               .from("household_state")
-              .select("id, activity_log, custom_templates, wish_goal")
+              .select(
+                "id, activity_log, custom_templates, custom_reward_catalog, wish_goals, wish_goal"
+              )
               .eq("id", HOUSEHOLD_STATE_ID)
               .maybeSingle();
-            if (!legacyMeta.error) {
-              metaRow = legacyMeta.data as HouseholdMetaRow | null;
+            if (!fallbackMeta.error) {
+              metaRow = fallbackMeta.data as HouseholdMetaRow | null;
+            } else {
+              const legacyMeta = await supabase
+                .from("household_state")
+                .select("id, activity_log, custom_templates, wish_goal")
+                .eq("id", HOUSEHOLD_STATE_ID)
+                .maybeSingle();
+              if (!legacyMeta.error) {
+                metaRow = legacyMeta.data as HouseholdMetaRow | null;
+              }
             }
           }
         }
@@ -480,7 +541,7 @@ export async function fetchHouseholdStateFromSupabase(
     }
   }
 
-  const localFallback = loadLocalHouseholdState();
+  const localFallback = loadLocalHouseholdState() as HouseholdStateWithPause;
   const activityLog = normalizeActivityLog(metaRow?.activity_log);
 
   const hasDeletedTemplatesCol = Boolean(
@@ -552,6 +613,30 @@ export async function fetchHouseholdStateFromSupabase(
       ? localStreakGoals
       : remoteStreakGoals;
 
+  const hasPauseCols =
+    metaRow !== null &&
+    (metaRow.streak_paused !== undefined ||
+      metaRow.streak_paused_until !== undefined ||
+      metaRow.streak_pause_reason !== undefined);
+
+  const pauseMeta = hasPauseCols
+    ? {
+        streakPaused: Boolean(metaRow?.streak_paused),
+        streakPauseReason: metaRow?.streak_pause_reason ?? undefined,
+        streakPausedAt: metaRow?.streak_paused_at ?? undefined,
+        streakPausedUntil: metaRow?.streak_paused_until ?? undefined,
+        streakScheduleMode: normalizeScheduleMode(metaRow?.streak_schedule_mode),
+      }
+    : {
+        streakPaused: localFallback.streakPaused,
+        streakPauseReason: localFallback.streakPauseReason,
+        streakPausedAt: localFallback.streakPausedAt,
+        streakPausedUntil: localFallback.streakPausedUntil,
+        streakScheduleMode:
+          normalizeScheduleMode(metaRow?.streak_schedule_mode) ??
+          localFallback.streakScheduleMode,
+      };
+
   const mappedState = mapRowsToState(
     memberRows,
     taskRows,
@@ -563,7 +648,8 @@ export async function fetchHouseholdStateFromSupabase(
     hiddenTemplateIds,
     deletedTemplateIds,
     wishGoals,
-    streakGoals
+    streakGoals,
+    pauseMeta
   );
 
   if (resolvedSession?.role === "child") {
@@ -572,7 +658,6 @@ export async function fetchHouseholdStateFromSupabase(
       members: mappedState.members.filter(
         (m) => m.id === resolvedSession.memberId
       ),
-      // Aufgaben bleiben vollständig sichtbar, damit Mia auch die Aufgaben der Eltern sieht
       redemptions: mappedState.redemptions.filter(
         (r) => r.memberId === resolvedSession.memberId
       ),
@@ -607,7 +692,6 @@ export async function saveHouseholdStateToSupabase(
     sort_order: index,
   }));
 
-  // Kinder dürfen beim Speichern weiterhin nur eigene oder "any"-Aufgaben schreiben
   const scopedTasks = isChildSession
     ? state.tasks.filter(
         (t) =>
@@ -706,11 +790,11 @@ export async function saveHouseholdStateToSupabase(
     if (redemptionsError) throw redemptionsError;
   }
 
-  // Kinder dürfen die globale Haushalts-Meta-Tabelle nicht überschreiben
   if (isChildSession) {
     return;
   }
 
+  const stateWithPause = state as HouseholdStateWithPause;
   const activityLog = normalizeActivityLog(state.activityLog);
   const deletedTemplateIds = normalizeStringArray(state.deletedTemplateIds);
   const deletedSet = new Set(deletedTemplateIds);
@@ -725,49 +809,51 @@ export async function saveHouseholdStateToSupabase(
   );
   const wishGoals = sanitizeWishGoals(state.wishGoals, state.wishGoal);
   const activeWishGoal = wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null;
-  const streakGoals =
-    sanitizeHouseholdState({
-      ...state,
-      streakGoals: state.streakGoals ?? [],
-    })?.streakGoals ?? [];
+  const sanitized = sanitizeHouseholdState({
+    ...state,
+    streakGoals: state.streakGoals ?? [],
+  }) as HouseholdStateWithPause | null;
+  const streakGoals = sanitized?.streakGoals ?? [];
+
+  const pausePayload = {
+    streak_paused: Boolean(
+      sanitized?.streakPaused ?? stateWithPause.streakPaused
+    ),
+    streak_pause_reason:
+      sanitized?.streakPauseReason ?? stateWithPause.streakPauseReason ?? null,
+    streak_paused_at:
+      sanitized?.streakPausedAt ?? stateWithPause.streakPausedAt ?? null,
+    streak_paused_until:
+      sanitized?.streakPausedUntil ?? stateWithPause.streakPausedUntil ?? null,
+    streak_schedule_mode:
+      sanitized?.streakScheduleMode ??
+      stateWithPause.streakScheduleMode ??
+      "daily",
+  };
+
+  const basePayload = {
+    id: HOUSEHOLD_STATE_ID,
+    activity_log: activityLog,
+    custom_templates: customTemplates,
+    custom_reward_catalog: customRewardCatalog,
+    hidden_default_reward_ids: hiddenDefaultRewardIds,
+    hidden_template_ids: hiddenTemplateIds,
+    deleted_template_ids: deletedTemplateIds,
+    wish_goals: wishGoals,
+    wish_goal: activeWishGoal,
+    streak_goals: streakGoals,
+  };
 
   const { error: metaError } = await supabase
     .from("household_state")
-    .upsert(
-      {
-        id: HOUSEHOLD_STATE_ID,
-        activity_log: activityLog,
-        custom_templates: customTemplates,
-        custom_reward_catalog: customRewardCatalog,
-        hidden_default_reward_ids: hiddenDefaultRewardIds,
-        hidden_template_ids: hiddenTemplateIds,
-        deleted_template_ids: deletedTemplateIds,
-        wish_goals: wishGoals,
-        wish_goal: activeWishGoal,
-        streak_goals: streakGoals,
-      },
-      { onConflict: "id" }
-    );
+    .upsert({ ...basePayload, ...pausePayload }, { onConflict: "id" });
 
   if (metaError) {
-    const { error: withoutDeletedTplError } = await supabase
+    const { error: withoutPauseError } = await supabase
       .from("household_state")
-      .upsert(
-        {
-          id: HOUSEHOLD_STATE_ID,
-          activity_log: activityLog,
-          custom_templates: customTemplates,
-          custom_reward_catalog: customRewardCatalog,
-          hidden_default_reward_ids: hiddenDefaultRewardIds,
-          hidden_template_ids: hiddenTemplateIds,
-          wish_goals: wishGoals,
-          wish_goal: activeWishGoal,
-          streak_goals: streakGoals,
-        },
-        { onConflict: "id" }
-      );
-    if (withoutDeletedTplError) {
-      const { error: withoutHiddenTplError } = await supabase
+      .upsert(basePayload, { onConflict: "id" });
+    if (withoutPauseError) {
+      const { error: withoutDeletedTplError } = await supabase
         .from("household_state")
         .upsert(
           {
@@ -776,14 +862,15 @@ export async function saveHouseholdStateToSupabase(
             custom_templates: customTemplates,
             custom_reward_catalog: customRewardCatalog,
             hidden_default_reward_ids: hiddenDefaultRewardIds,
+            hidden_template_ids: hiddenTemplateIds,
             wish_goals: wishGoals,
             wish_goal: activeWishGoal,
             streak_goals: streakGoals,
           },
           { onConflict: "id" }
         );
-      if (withoutHiddenTplError) {
-        const { error: withoutStreakError } = await supabase
+      if (withoutDeletedTplError) {
+        const { error: withoutHiddenTplError } = await supabase
           .from("household_state")
           .upsert(
             {
@@ -791,14 +878,14 @@ export async function saveHouseholdStateToSupabase(
               activity_log: activityLog,
               custom_templates: customTemplates,
               custom_reward_catalog: customRewardCatalog,
-              hidden_default_reward_ids: hiddenDefaultRewardIds,
               wish_goals: wishGoals,
               wish_goal: activeWishGoal,
+              streak_goals: streakGoals,
             },
             { onConflict: "id" }
           );
-        if (withoutStreakError) {
-          const { error: fallbackError } = await supabase
+        if (withoutHiddenTplError) {
+          const { error: withoutStreakError } = await supabase
             .from("household_state")
             .upsert(
               {
@@ -811,7 +898,20 @@ export async function saveHouseholdStateToSupabase(
               },
               { onConflict: "id" }
             );
-          if (fallbackError) throw fallbackError;
+          if (withoutStreakError) {
+            const { error: fallbackError } = await supabase
+              .from("household_state")
+              .upsert(
+                {
+                  id: HOUSEHOLD_STATE_ID,
+                  activity_log: activityLog,
+                  custom_templates: customTemplates,
+                  wish_goal: activeWishGoal,
+                },
+                { onConflict: "id" }
+              );
+            if (fallbackError) throw fallbackError;
+          }
         }
       }
     }

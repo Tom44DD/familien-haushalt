@@ -1,13 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Cadence, ChoreTask, HouseholdMember } from "@/types/household";
+import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 type TaskSortMode = "default" | "due_date" | "open_for_all" | "name";
 
 type TaskListProps = {
   tasks: ChoreTask[];
-  members: HouseholdMember[];
+  members: FamilyMember[];
   filterCadence: Cadence | "all";
   isParent: boolean;
   onFilterChange: (cadence: Cadence | "all") => void;
@@ -15,6 +15,11 @@ type TaskListProps = {
   onApprove: (taskId: string) => void;
   onReopen: (taskId: string) => void;
   onEditTask: (task: ChoreTask) => void;
+};
+
+type TaskWithOpenMeta = ChoreTask & {
+  openForAll?: boolean;
+  assigneeIds?: string[] | null;
 };
 
 const CADENCE_LABELS: Record<Cadence | "all", string> = {
@@ -27,7 +32,10 @@ const CADENCE_LABELS: Record<Cadence | "all", string> = {
 
 const CADENCE_ORDER: Cadence[] = ["daily", "weekly", "monthly", "once"];
 
-const STATUS_BADGE: Record<ChoreTask["status"], { label: string; className: string }> = {
+const STATUS_BADGE: Record<
+  ChoreTask["status"],
+  { label: string; className: string }
+> = {
   open: { label: "Offen", className: "bg-slate-800 text-slate-200" },
   pending_approval: {
     label: "Wartet auf Freigabe",
@@ -116,7 +124,13 @@ function getCadencePriority(cadence: Cadence): number {
 }
 
 function isOpenForAll(task: ChoreTask): boolean {
-  return !task.assigneeId || task.assigneeId === "any";
+  const candidate = task as TaskWithOpenMeta;
+  if (candidate.openForAll === true) return true;
+  if (!task.assigneeId || task.assigneeId === "any") return true;
+  if (Array.isArray(candidate.assigneeIds) && candidate.assigneeIds.length === 0) {
+    return true;
+  }
+  return false;
 }
 
 export function TaskList({
@@ -143,10 +157,10 @@ export function TaskList({
     return memberMap.get(id);
   }
 
-  function memberName(id?: string) {
-    if (!id) return "—";
-    if (id === "any") return "Alle";
-    return findMember(id)?.name ?? id;
+  function memberName(task: ChoreTask) {
+    if (isOpenForAll(task)) return "Alle";
+    if (!task.assigneeId) return "—";
+    return findMember(task.assigneeId)?.name ?? task.assigneeId;
   }
 
   const sortedTasks = useMemo(() => {
@@ -156,7 +170,8 @@ export function TaskList({
       if (statusDiff !== 0) return statusDiff;
 
       if (filterCadence === "all") {
-        const cadenceDiff = getCadencePriority(a.cadence) - getCadencePriority(b.cadence);
+        const cadenceDiff =
+          getCadencePriority(a.cadence) - getCadencePriority(b.cadence);
         if (cadenceDiff !== 0) return cadenceDiff;
       }
 
@@ -185,7 +200,11 @@ export function TaskList({
       if (sortMode === "default") {
         const aDue = getDueBadge(a, todayKey);
         const bDue = getDueBadge(b, todayKey);
-        if (a.status === "open" && b.status === "open" && (aDue?.isOverdue || bDue?.isOverdue)) {
+        if (
+          a.status === "open" &&
+          b.status === "open" &&
+          (aDue?.isOverdue || bDue?.isOverdue)
+        ) {
           if (aDue?.isOverdue && !bDue?.isOverdue) return -1;
           if (!aDue?.isOverdue && bDue?.isOverdue) return 1;
         }
@@ -239,7 +258,9 @@ export function TaskList({
       >
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-slate-100">{task.title}</span>
+            <span className="text-sm font-medium text-slate-100">
+              {task.title}
+            </span>
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.className}`}
             >
@@ -263,7 +284,7 @@ export function TaskList({
           )}
           <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
             <span>{CADENCE_LABELS[task.cadence]}</span>
-            <span>Zuweisung: {memberName(task.assigneeId)}</span>
+            <span>Zuweisung: {memberName(task)}</span>
             {isParentAssignee ? (
               <span className="text-slate-400">Ohne Guthaben</span>
             ) : (
@@ -274,7 +295,10 @@ export function TaskList({
               )
             )}
             {task.completedById && (
-              <span>Erledigt von: {memberName(task.completedById)}</span>
+              <span>
+                Erledigt von:{" "}
+                {findMember(task.completedById)?.name ?? task.completedById}
+              </span>
             )}
           </div>
         </div>
@@ -330,20 +354,22 @@ export function TaskList({
         <h2 className="text-sm font-semibold text-slate-100">Aufgaben</h2>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap gap-1.5">
-            {(["all", "daily", "weekly", "monthly", "once"] as const).map((cadence) => (
-              <button
-                key={cadence}
-                type="button"
-                onClick={() => onFilterChange(cadence)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  filterCadence === cadence
-                    ? "bg-emerald-500 text-slate-950"
-                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                }`}
-              >
-                {CADENCE_LABELS[cadence]}
-              </button>
-            ))}
+            {(["all", "daily", "weekly", "monthly", "once"] as const).map(
+              (cadence) => (
+                <button
+                  key={cadence}
+                  type="button"
+                  onClick={() => onFilterChange(cadence)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                    filterCadence === cadence
+                      ? "bg-emerald-500 text-slate-950"
+                      : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  }`}
+                >
+                  {CADENCE_LABELS[cadence]}
+                </button>
+              )
+            )}
           </div>
 
           <select

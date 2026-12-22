@@ -23,11 +23,23 @@ type StreakGoalExtras = StreakGoal & {
     number,
     { rewardType: "screen_time_min" | "money_eur"; rewardAmount: number }
   >;
+  paused?: boolean;
+  pauseReason?: string;
+  pausedAt?: string;
+  pausedUntil?: string;
+};
+
+type HouseholdStateWithGlobalPause = HouseholdState & {
+  streakPaused?: boolean;
+  streakPauseReason?: string;
+  streakPausedAt?: string;
+  streakPausedUntil?: string;
 };
 
 function mergeStreakGoalsPreservingExtras(
   incomingGoals: StreakGoal[] | undefined,
-  fallbackGoals: StreakGoal[] | undefined
+  fallbackGoals: StreakGoal[] | undefined,
+  preferLocalPause = false
 ): StreakGoal[] {
   const incoming = (incomingGoals ?? []) as StreakGoalExtras[];
   const fallback = (fallbackGoals ?? []) as StreakGoalExtras[];
@@ -37,11 +49,26 @@ function mergeStreakGoalsPreservingExtras(
   return incoming.map((goal) => {
     const prev = fallbackById.get(goal.id);
     if (!prev) return goal;
+
+    const keepLocalPause =
+      preferLocalPause &&
+      Boolean(prev.paused) &&
+      goal.paused === undefined &&
+      goal.pausedUntil === undefined;
+
     return {
       ...goal,
       milestones: goal.milestones ?? prev.milestones,
       claimedMilestones: goal.claimedMilestones ?? prev.claimedMilestones,
       milestoneRewards: goal.milestoneRewards ?? prev.milestoneRewards,
+      paused: keepLocalPause ? prev.paused : goal.paused ?? prev.paused,
+      pauseReason: keepLocalPause
+        ? prev.pauseReason
+        : goal.pauseReason ?? prev.pauseReason,
+      pausedAt: keepLocalPause ? prev.pausedAt : goal.pausedAt ?? prev.pausedAt,
+      pausedUntil: keepLocalPause
+        ? prev.pausedUntil
+        : goal.pausedUntil ?? prev.pausedUntil,
     } as StreakGoal;
   });
 }
@@ -109,12 +136,29 @@ function mergePreservingExtras(
     preferLocalBalances
   );
 
+  const cleanedPause = cleaned as HouseholdStateWithGlobalPause;
+  const fallbackPause = fallback as HouseholdStateWithGlobalPause;
+  const keepGlobalPause =
+    preferLocalBalances &&
+    Boolean(fallbackPause.streakPaused) &&
+    cleanedPause.streakPaused === undefined &&
+    cleanedPause.streakPausedUntil === undefined;
+
   return {
     ...cleaned,
+    ...(keepGlobalPause
+      ? {
+          streakPaused: fallbackPause.streakPaused,
+          streakPauseReason: fallbackPause.streakPauseReason,
+          streakPausedAt: fallbackPause.streakPausedAt,
+          streakPausedUntil: fallbackPause.streakPausedUntil,
+        }
+      : {}),
     members: mergedMembers,
     streakGoals: mergeStreakGoalsPreservingExtras(
       cleaned.streakGoals ?? (incoming as HouseholdState).streakGoals,
-      fallback.streakGoals
+      fallback.streakGoals,
+      preferLocalBalances
     ),
     customTemplates:
       cleaned.customTemplates && cleaned.customTemplates.length > 0

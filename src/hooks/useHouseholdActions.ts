@@ -16,6 +16,12 @@ import type {
 } from "@/types/household";
 import { appendActivityLog } from "@/lib/activityLog";
 import {
+  getBerlinTodayKey,
+  isPauseActive,
+  type StreakMilestoneReward,
+  type StreakRewardType,
+} from "@/lib/streakPause";
+import {
   applyDeleteRedemption,
   applyFulfillRedemption,
   applyRejectRedemption,
@@ -35,7 +41,6 @@ import {
   applySaveStreakGoal,
   applySaveWishGoal,
   applySetActiveWishGoal,
-  type StreakMilestoneReward,
 } from "./actions/rewardActions";
 import {
   applyApproveTask,
@@ -55,8 +60,6 @@ type CommitState = (
   updater: (prev: HouseholdState) => HouseholdState
 ) => void | Promise<void>;
 
-type StreakRewardType = Extract<RewardType, "screen_time_min" | "money_eur">;
-
 type StreakGoalInput = Omit<StreakGoal, "id"> & {
   id?: string;
   rewardType?: RewardType;
@@ -67,6 +70,7 @@ type StreakGoalInput = Omit<StreakGoal, "id"> & {
   paused?: boolean;
   pauseReason?: string;
   pausedAt?: string;
+  pausedUntil?: string;
 };
 
 type PushNotifyPayload =
@@ -94,6 +98,10 @@ type PushNotifyPayload =
       dateKey: string;
     };
 
+type StateWithStreakPause = HouseholdState & {
+  streakPausedUntil?: string;
+};
+
 const PARENT_MEMBER_IDS = new Set(["tom", "romina"]);
 
 function isParentAssigneeId(
@@ -104,13 +112,23 @@ function isParentAssigneeId(
   return members.some((m) => m.id === assigneeId && m.role === "parent");
 }
 
-function getBerlinTodayKey(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Berlin",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+function isTaskStreakPausedNow(
+  task: HouseholdState["tasks"][number],
+  state: StateWithStreakPause,
+  todayKey = getBerlinTodayKey()
+): boolean {
+  if (!task.streak?.enabled) return false;
+  if (isPauseActive(state.streakPaused, state.streakPausedUntil, todayKey)) {
+    return true;
+  }
+  const streakWithUntil = task.streak as TaskStreakConfig & {
+    pausedUntil?: string;
+  };
+  return isPauseActive(
+    streakWithUntil.paused,
+    streakWithUntil.pausedUntil,
+    todayKey
+  );
 }
 
 async function notifyPush(
@@ -144,16 +162,19 @@ function collectDailyCompletedPayload(
   if (typeof window === "undefined") return null;
   const childId = childMember?.id ?? "mia";
   const childName = childMember?.name ?? "Mia";
+  const todayKey = getBerlinTodayKey();
 
   const prevDaily = prevState.tasks.filter(
     (t) =>
       t.cadence === "daily" &&
-      (t.assigneeId === childId || t.assigneeId === "any")
+      (t.assigneeId === childId || t.assigneeId === "any") &&
+      !isTaskStreakPausedNow(t, prevState as StateWithStreakPause, todayKey)
   );
   const nextDaily = nextState.tasks.filter(
     (t) =>
       t.cadence === "daily" &&
-      (t.assigneeId === childId || t.assigneeId === "any")
+      (t.assigneeId === childId || t.assigneeId === "any") &&
+      !isTaskStreakPausedNow(t, nextState as StateWithStreakPause, todayKey)
   );
 
   if (nextDaily.length === 0) return null;
@@ -162,8 +183,7 @@ function collectDailyCompletedPayload(
   const allDoneNow = nextDaily.every((t) => t.status !== "open");
   if (!hadOpenBefore || !allDoneNow) return null;
 
-  const dateKey = getBerlinTodayKey();
-  const storageKey = `household:mia-daily-push-sent:${dateKey}`;
+  const storageKey = `household:mia-daily-push-sent:${todayKey}`;
   if (window.localStorage.getItem(storageKey)) return null;
   window.localStorage.setItem(storageKey, "1");
 
@@ -172,7 +192,7 @@ function collectDailyCompletedPayload(
     memberId: childId,
     childName,
     completedCount: nextDaily.length,
-    dateKey,
+    dateKey: todayKey,
   };
 }
 
@@ -299,6 +319,9 @@ export function useHouseholdActions({
           goal.scheduleMode ?? prev.streakScheduleMode
         );
         const isPaused = Boolean(goal.paused);
+        const cleanedUntil = isPaused
+          ? goal.pausedUntil?.trim() || undefined
+          : undefined;
         const saved = applySaveStreakGoal(
           prev,
           actor,
@@ -315,6 +338,7 @@ export function useHouseholdActions({
               ? goal.pauseReason?.trim() || "Pausiert"
               : undefined,
             pausedAt: isPaused ? goal.pausedAt ?? now : undefined,
+            pausedUntil: cleanedUntil,
           },
           now
         );
@@ -331,26 +355,53 @@ export function useHouseholdActions({
               ? goal.pauseReason?.trim() || "Pausiert"
               : undefined,
             pausedAt: isPaused ? goal.pausedAt ?? now : undefined,
+            pausedUntil: cleanedUntil,
+          };
+        });
+
+        const updatedTasks = saved.tasks.map((t) => {
+          const matchesGoal =
+            (goal.taskId && t.id === goal.taskId) ||
+            (saved.streakGoals ?? []).some(
+              (g) =>
+                (targetId ? g.id === targetId : g.title === goal.title.trim()) &&
+                g.taskId === t.id
+            );
+          if (!matchesGoal || !t.streak?.enabled) return t;
+          return {
+            ...t,
+            streak: {
+              ...t.streak,
+              paused: isPaused,
+              pauseReason: isPaused
+                ? goal.pauseReason?.trim() || "Pausiert"
+                : undefined,
+              pausedAt: isPaused ? goal.pausedAt ?? now : undefined,
+              pausedUntil: cleanedUntil,
+            },
           };
         });
 
         return {
           ...saved,
           streakGoals: updatedGoals,
+          tasks: updatedTasks,
         };
       }),
     [actor, runParent]
   );
 
   const toggleGlobalStreakPause = useCallback(
-    (paused: boolean, reason?: string) =>
+    (paused: boolean, reason?: string, pausedUntil?: string) =>
       runParent((prev, now) => {
         const cleanedReason = paused ? reason?.trim() || "Urlaub" : undefined;
+        const cleanedUntil = paused ? pausedUntil?.trim() || undefined : undefined;
         const updatedGoals = (prev.streakGoals ?? []).map((g) => ({
           ...g,
           paused,
           pauseReason: paused ? cleanedReason : undefined,
           pausedAt: paused ? now : undefined,
+          pausedUntil: cleanedUntil,
         }));
 
         const updatedTasks = prev.tasks.map((t) =>
@@ -362,6 +413,7 @@ export function useHouseholdActions({
                   paused,
                   pauseReason: paused ? cleanedReason : undefined,
                   pausedAt: paused ? now : undefined,
+                  pausedUntil: cleanedUntil,
                 },
               }
             : t
@@ -372,6 +424,7 @@ export function useHouseholdActions({
           streakPaused: paused,
           streakPauseReason: cleanedReason,
           streakPausedAt: paused ? now : undefined,
+          streakPausedUntil: cleanedUntil,
           streakGoals: updatedGoals,
           tasks: updatedTasks,
           activityLog: appendActivityLog(prev.activityLog, {
@@ -379,10 +432,12 @@ export function useHouseholdActions({
             actorName: actor.name,
             category: "system",
             message: paused
-              ? `Streaks pausiert (${cleanedReason}).`
+              ? cleanedUntil
+                ? `Streaks pausiert (${cleanedReason}, bis ${cleanedUntil}).`
+                : `Streaks pausiert (${cleanedReason}).`
               : "Streak-Pause beendet – Zähler läuft wieder.",
           }),
-        };
+        } as StateWithStreakPause;
       }),
     [actor, runParent]
   );

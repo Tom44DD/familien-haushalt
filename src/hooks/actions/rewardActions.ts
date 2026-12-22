@@ -2,7 +2,12 @@ import type { RewardCatalogItem } from "@/data/rewardCatalog";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { appendActivityLog } from "@/lib/activityLog";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
-import type { HouseholdState, StreakGoal, WishGoal } from "@/types/household";
+import type {
+  HouseholdState,
+  StreakGoal,
+  StreakScheduleMode,
+  WishGoal,
+} from "@/types/household";
 import type { ActionActor } from "./redemptionActions";
 
 export type MilestoneRewardType = "screen_time_min" | "money_eur";
@@ -16,6 +21,11 @@ export type StreakGoalWithMilestones = StreakGoal & {
   milestones?: number[];
   claimedMilestones?: number[];
   milestoneRewards?: Record<number, StreakMilestoneReward>;
+  scheduleMode?: StreakScheduleMode;
+  paused?: boolean;
+  pauseReason?: string;
+  pausedAt?: string;
+  pausedUntil?: string;
 };
 
 export function normalizeMilestoneReward(
@@ -209,6 +219,11 @@ export function applySaveStreakGoal(
     milestones?: number[];
     claimedMilestones?: number[];
     milestoneRewards?: Record<number, StreakMilestoneReward>;
+    scheduleMode?: StreakScheduleMode;
+    paused?: boolean;
+    pauseReason?: string;
+    pausedAt?: string;
+    pausedUntil?: string;
   },
   now: string
 ): HouseholdState {
@@ -247,6 +262,11 @@ export function applySaveStreakGoal(
     );
   }
 
+  const isPaused = Boolean(goal.paused);
+  const cleanedUntil = isPaused
+    ? goal.pausedUntil?.trim() || undefined
+    : undefined;
+
   const nextGoal: StreakGoalWithMilestones = {
     id: goalId,
     title: goal.title.trim(),
@@ -270,6 +290,13 @@ export function applySaveStreakGoal(
         : (goal.claimedMilestones ?? []),
     milestoneRewards:
       normalizedMilestones.length > 0 ? mergedRewards : undefined,
+    scheduleMode: goal.scheduleMode ?? prevGoal?.scheduleMode,
+    paused: isPaused,
+    pauseReason: isPaused
+      ? goal.pauseReason?.trim() || prevGoal?.pauseReason || "Pausiert"
+      : undefined,
+    pausedAt: isPaused ? goal.pausedAt ?? prevGoal?.pausedAt ?? now : undefined,
+    pausedUntil: cleanedUntil,
   };
 
   const exists = existing.some((g) => g.id === goalId);

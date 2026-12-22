@@ -5,6 +5,7 @@ import {
   ChoreTask,
   HouseholdState,
   StreakGoal,
+  StreakScheduleMode,
   WishGoal,
 } from "@/types/household";
 
@@ -17,6 +18,11 @@ type StreakGoalSanitized = StreakGoal & {
   milestones?: number[];
   claimedMilestones?: number[];
   milestoneRewards?: StreakMilestoneRewardRecord;
+  scheduleMode?: StreakScheduleMode;
+  paused?: boolean;
+  pauseReason?: string;
+  pausedAt?: string;
+  pausedUntil?: string;
 };
 
 export function formatReward(task: ChoreTask): string {
@@ -76,6 +82,19 @@ function sanitizeNumberArray(raw: unknown): number[] {
     result.push(num);
   }
   return result.sort((a, b) => a - b);
+}
+
+function sanitizeDateKey(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return match ? match[1] : undefined;
+}
+
+function sanitizeScheduleMode(value: unknown): StreakScheduleMode | undefined {
+  if (value === "weekdays" || value === "daily") return value;
+  return undefined;
 }
 
 function sanitizeMilestoneRewards(
@@ -138,6 +157,23 @@ function sanitizeStreakGoals(raw: unknown): StreakGoal[] {
         g.milestoneRewards ?? g.milestone_rewards,
         rewardType
       );
+      const scheduleMode = sanitizeScheduleMode(
+        g.scheduleMode ?? g.schedule_mode
+      );
+      const paused = Boolean(g.paused);
+      const pauseReasonRaw = g.pauseReason ?? g.pause_reason;
+      const pauseReason =
+        paused && typeof pauseReasonRaw === "string" && pauseReasonRaw.trim()
+          ? pauseReasonRaw.trim()
+          : undefined;
+      const pausedAtRaw = g.pausedAt ?? g.paused_at;
+      const pausedAt =
+        paused && typeof pausedAtRaw === "string" && pausedAtRaw.trim()
+          ? pausedAtRaw.trim()
+          : undefined;
+      const pausedUntil = paused
+        ? sanitizeDateKey(g.pausedUntil ?? g.paused_until)
+        : undefined;
 
       return {
         id: typeof g.id === "string" && g.id.trim() ? g.id : `sg-${idx}`,
@@ -158,6 +194,11 @@ function sanitizeStreakGoals(raw: unknown): StreakGoal[] {
         ...(milestones.length > 0 ? { milestones } : {}),
         ...(claimedMilestones.length > 0 ? { claimedMilestones } : {}),
         ...(milestoneRewards ? { milestoneRewards } : {}),
+        ...(scheduleMode ? { scheduleMode } : {}),
+        paused,
+        ...(pauseReason ? { pauseReason } : {}),
+        ...(pausedAt ? { pausedAt } : {}),
+        ...(pausedUntil ? { pausedUntil } : {}),
       };
     })
     .filter((g): g is StreakGoalSanitized => g !== null);
@@ -318,6 +359,32 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
     candidate.hiddenTemplateIds ?? candidate.hidden_template_ids
   ).filter((id) => !deletedSet.has(id));
 
+  const streakPaused = Boolean(
+    candidate.streakPaused ?? candidate.streak_paused
+  );
+  const streakPauseReasonRaw =
+    candidate.streakPauseReason ?? candidate.streak_pause_reason;
+  const streakPauseReason =
+    streakPaused &&
+    typeof streakPauseReasonRaw === "string" &&
+    streakPauseReasonRaw.trim()
+      ? streakPauseReasonRaw.trim()
+      : undefined;
+  const streakPausedAtRaw =
+    candidate.streakPausedAt ?? candidate.streak_paused_at;
+  const streakPausedAt =
+    streakPaused &&
+    typeof streakPausedAtRaw === "string" &&
+    streakPausedAtRaw.trim()
+      ? streakPausedAtRaw.trim()
+      : undefined;
+  const streakPausedUntil = streakPaused
+    ? sanitizeDateKey(candidate.streakPausedUntil ?? candidate.streak_paused_until)
+    : undefined;
+  const streakScheduleMode = sanitizeScheduleMode(
+    candidate.streakScheduleMode ?? candidate.streak_schedule_mode
+  );
+
   return {
     members: candidate.members.map((m) =>
       m.id === "mia" && typeof m.name === "string" && m.name.startsWith("Mia")
@@ -337,5 +404,10 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
     wishGoals,
     wishGoal: wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null,
     streakGoals,
-  };
+    streakPaused,
+    ...(streakPauseReason ? { streakPauseReason } : {}),
+    ...(streakPausedAt ? { streakPausedAt } : {}),
+    ...(streakPausedUntil ? { streakPausedUntil } : {}),
+    ...(streakScheduleMode ? { streakScheduleMode } : {}),
+  } as HouseholdState;
 }

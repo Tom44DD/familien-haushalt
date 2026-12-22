@@ -1,9 +1,9 @@
 "use client";
 
-import { Cadence, ChoreTask, HouseholdMember } from "@/types/household";
+import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 interface MemberCardsProps {
-  members: HouseholdMember[];
+  members: FamilyMember[];
   tasks?: ChoreTask[];
   activeUserId?: string;
   isParent?: boolean;
@@ -22,7 +22,10 @@ const CADENCE_LABELS: Record<Cadence, string> = {
   once: "Einmalig",
 };
 
-const STATUS_LABEL: Record<ChoreTask["status"], { label: string; className: string }> = {
+const STATUS_LABEL: Record<
+  ChoreTask["status"],
+  { label: string; className: string }
+> = {
   open: { label: "Offen", className: "bg-slate-800 text-slate-200" },
   pending_approval: {
     label: "Freigabe",
@@ -68,10 +71,12 @@ export function MemberCards({
         const memberTasks = tasks
           .filter((t) => t.assigneeId === m.id)
           .sort((a, b) => {
-            const rankDiff = getStatusPriority(a.status) - getStatusPriority(b.status);
+            const rankDiff =
+              getStatusPriority(a.status) - getStatusPriority(b.status);
             if (rankDiff !== 0) return rankDiff;
 
-            const cadenceDiff = getCadencePriority(a.cadence) - getCadencePriority(b.cadence);
+            const cadenceDiff =
+              getCadencePriority(a.cadence) - getCadencePriority(b.cadence);
             if (cadenceDiff !== 0) return cadenceDiff;
 
             return a.title.localeCompare(b.title, "de", { sensitivity: "base" });
@@ -129,7 +134,9 @@ export function MemberCards({
                 </div>
 
                 {memberTasks.length === 0 ? (
-                  <p className="text-xs text-slate-500">Keine zugewiesenen Aufgaben.</p>
+                  <p className="text-xs text-slate-500">
+                    Keine zugewiesenen Aufgaben.
+                  </p>
                 ) : (
                   <div className="space-y-3">
                     {groupedMemberTasks.map((group) => (
@@ -138,7 +145,7 @@ export function MemberCards({
                           <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
                             {group.label}
                           </span>
-                          <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] text-slate-400">
+                          <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-slate-400">
                             {group.items.length}
                           </span>
                           <div className="h-px flex-1 bg-slate-800/90" />
@@ -174,25 +181,29 @@ export function MemberCards({
                                     </button>
                                   )}
 
-                                  {isParent && task.status === "pending_approval" && onApprove && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onApprove(task.id)}
-                                      className="rounded bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
-                                    >
-                                      Freigeben
-                                    </button>
-                                  )}
+                                  {isParent &&
+                                    task.status === "pending_approval" &&
+                                    onApprove && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onApprove(task.id)}
+                                        className="rounded bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
+                                      >
+                                        Freigeben
+                                      </button>
+                                    )}
 
-                                  {isParent && task.status !== "open" && onReopen && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onReopen(task.id)}
-                                      className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                                    >
-                                      Neu öffnen
-                                    </button>
-                                  )}
+                                  {isParent &&
+                                    task.status !== "open" &&
+                                    onReopen && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onReopen(task.id)}
+                                        className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                                      >
+                                        Neu öffnen
+                                      </button>
+                                    )}
 
                                   {isParent && onEditTask && (
                                     <button

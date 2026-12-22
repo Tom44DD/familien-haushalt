@@ -29,7 +29,8 @@ import { applyDueChoreResets } from "@/lib/choreReset";
 import { fetchLinkedMemberSession } from "@/lib/householdDb";
 import { mapEmailToMemberId } from "@/lib/householdAuthMap";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
-import type { Cadence, ChoreTask, FamilyMember, Role } from "@/types/household";
+import { getBerlinTodayKey, isPauseActive } from "@/lib/streakPause";
+import type { Cadence, ChoreTask, FamilyMember, Role, StreakGoal } from "@/types/household";
 
 const emptySubscribe = () => () => {};
 const DEFAULT_TEMPLATE_AREA: ChoreTemplate["area"] =
@@ -39,15 +40,6 @@ function resolveTemplateArea(inputArea?: string): ChoreTemplate["area"] {
   if (!inputArea) return DEFAULT_TEMPLATE_AREA;
   const match = CHORE_TEMPLATES.find((t) => t.area === inputArea);
   return match ? match.area : (inputArea as ChoreTemplate["area"]);
-}
-
-function getBerlinTodayKey(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Berlin",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
 }
 
 function getTaskStatusRank(status: ChoreTask["status"] | string): number {
@@ -94,6 +86,40 @@ function isOpenForAllTask(task: ChoreTask): boolean {
   return false;
 }
 
+type TaskWithPause = ChoreTask & {
+  streak?: ChoreTask["streak"] & { pausedUntil?: string };
+};
+
+type GoalWithPause = StreakGoal & {
+  paused?: boolean;
+  pausedUntil?: string;
+};
+
+function isTaskStreakPausedNow(
+  task: ChoreTask,
+  globalPaused: boolean,
+  globalPausedUntil: string | undefined,
+  streakGoals: GoalWithPause[],
+  todayKey: string
+): boolean {
+  if (isPauseActive(globalPaused, globalPausedUntil, todayKey)) return true;
+
+  const normalizedTitle = (task.title ?? "").trim().toLowerCase();
+  const pausedByGoal = streakGoals.some((goal) => {
+    if (!isPauseActive(goal.paused, goal.pausedUntil, todayKey)) return false;
+    if (goal.taskId && goal.taskId === task.id) return true;
+    return (
+      Boolean(normalizedTitle) &&
+      (goal.title ?? "").trim().toLowerCase() === normalizedTitle
+    );
+  });
+  if (pausedByGoal) return true;
+
+  const streak = (task as TaskWithPause).streak;
+  if (!streak?.enabled) return false;
+  return isPauseActive(streak.paused, streak.pausedUntil, todayKey);
+}
+
 export default function HomePage() {
   const mounted = useSyncExternalStore(
     emptySubscribe,
@@ -123,6 +149,12 @@ export default function HomePage() {
   const dailyCelebrationKeyRef = useRef<string | null>(null);
 
   const sessionKey = auth.session?.user?.id ?? null;
+  const stateWithPause = state as typeof state & { streakPausedUntil?: string };
+  const globalPausedUntil = stateWithPause.streakPausedUntil;
+  const streakGoalsWithPause = useMemo(
+    () => (state.streakGoals ?? []) as GoalWithPause[],
+    [state.streakGoals]
+  );
 
   useEffect(() => {
     let active = true;
@@ -225,17 +257,57 @@ export default function HomePage() {
   useEffect(() => {
     if (!mounted) return;
 
+    const todayKey = getBerlinTodayKey();
+    const globalPauseActive = isPauseActive(
+      Boolean(state.streakPaused),
+      globalPausedUntil,
+      todayKey
+    );
+
+    const expiredGlobalPause =
+      Boolean(state.streakPaused) &&
+      Boolean(globalPausedUntil) &&
+      !globalPauseActive;
+
+    const expiredGoalIds = (state.streakGoals ?? [])
+      .filter((g) => {
+        const gWithUntil = g as GoalWithPause;
+        return (
+          Boolean(gWithUntil.paused) &&
+          Boolean(gWithUntil.pausedUntil) &&
+          !isPauseActive(gWithUntil.paused, gWithUntil.pausedUntil, todayKey)
+        );
+      })
+      .map((g) => g.id);
+
+    const expiredTaskIds = state.tasks
+      .filter((t) => {
+        const s = (t as TaskWithPause).streak;
+        return (
+          Boolean(s?.enabled) &&
+          Boolean(s?.paused) &&
+          Boolean(s?.pausedUntil) &&
+          !isPauseActive(s?.paused, s?.pausedUntil, todayKey)
+        );
+      })
+      .map((t) => t.id);
+
     const resetOptions = {
-      globalPaused: Boolean(state.streakPaused),
+      globalPaused: globalPauseActive,
       globalScheduleMode: state.streakScheduleMode ?? "daily",
     };
 
     const signature = [
-      state.streakPaused ? "1" : "0",
+      todayKey,
+      globalPauseActive ? "1" : "0",
+      globalPausedUntil ?? "",
+      expiredGlobalPause ? "exp" : "ok",
+      expiredGoalIds.join(","),
+      expiredTaskIds.join(","),
       state.streakScheduleMode ?? "daily",
       ...state.tasks.map(
         (t) =>
-          `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}:${t.streak?.count ?? 0}:${t.streak?.paused ? 1 : 0}:${t.streak?.scheduleMode ?? ""}`
+          `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}:${t.streak?.count ?? 0}:${t.streak?.paused ? 1 : 0}:${(t as TaskWithPause).streak?.pausedUntil ?? ""}:${t.streak?.scheduleMode ?? ""}`
       ),
     ].join("|");
 
@@ -247,32 +319,126 @@ export default function HomePage() {
       new Date(),
       resetOptions
     );
-    if (resetCount === 0) return;
+    const hasExpiredPause =
+      expiredGlobalPause || expiredGoalIds.length > 0 || expiredTaskIds.length > 0;
+
+    if (resetCount === 0 && !hasExpiredPause) return;
 
     void Promise.resolve(
       commitState((prev) => {
+        const prevWithPause = prev as typeof prev & { streakPausedUntil?: string };
+        const prevGlobalActive = isPauseActive(
+          Boolean(prev.streakPaused),
+          prevWithPause.streakPausedUntil,
+          todayKey
+        );
         const result = applyDueChoreResets(prev.tasks, new Date(), {
-          globalPaused: Boolean(prev.streakPaused),
+          globalPaused: prevGlobalActive,
           globalScheduleMode: prev.streakScheduleMode ?? "daily",
         });
-        if (result.resetCount === 0) return prev;
-        return {
-          ...prev,
-          tasks: result.tasks,
-          activityLog: appendActivityLog(prev.activityLog, {
+
+        const nextGoals = (prev.streakGoals ?? []).map((g) => {
+          const gWithUntil = g as GoalWithPause;
+          if (
+            gWithUntil.paused &&
+            gWithUntil.pausedUntil &&
+            !isPauseActive(gWithUntil.paused, gWithUntil.pausedUntil, todayKey)
+          ) {
+            return {
+              ...g,
+              paused: false,
+              pauseReason: undefined,
+              pausedAt: undefined,
+              pausedUntil: undefined,
+            };
+          }
+          return g;
+        });
+
+        const nextTasks = result.tasks.map((t) => {
+          const s = (t as TaskWithPause).streak;
+          if (
+            s?.enabled &&
+            s.paused &&
+            s.pausedUntil &&
+            !isPauseActive(s.paused, s.pausedUntil, todayKey)
+          ) {
+            return {
+              ...t,
+              streak: {
+                ...s,
+                paused: false,
+                pauseReason: undefined,
+                pausedAt: undefined,
+                pausedUntil: undefined,
+              },
+            };
+          }
+          return t;
+        });
+
+        const clearGlobal =
+          Boolean(prev.streakPaused) &&
+          Boolean(prevWithPause.streakPausedUntil) &&
+          !prevGlobalActive;
+
+        const changedGoals =
+          nextGoals.some((g, i) => g !== (prev.streakGoals ?? [])[i]);
+        const changedTasks =
+          result.resetCount > 0 ||
+          nextTasks.some((t, i) => t !== prev.tasks[i]);
+
+        if (!clearGlobal && !changedGoals && !changedTasks) return prev;
+
+        let nextLog = prev.activityLog;
+        if (result.resetCount > 0) {
+          nextLog = appendActivityLog(nextLog, {
             actorId: "system",
             actorName: "System",
             category: "system",
             message: `${result.resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`,
-          }),
-        };
+          });
+        }
+        if (clearGlobal || changedGoals || changedTasks) {
+          nextLog = appendActivityLog(nextLog, {
+            actorId: "system",
+            actorName: "System",
+            category: "system",
+            message: "Abgelaufene Streak-Pause automatisch beendet.",
+          });
+        }
+
+        return {
+          ...prev,
+          ...(clearGlobal
+            ? {
+                streakPaused: false,
+                streakPauseReason: undefined,
+                streakPausedAt: undefined,
+                streakPausedUntil: undefined,
+              }
+            : {}),
+          streakGoals: nextGoals,
+          tasks: nextTasks,
+          activityLog: nextLog,
+        } as typeof prev;
       })
     ).then(() => {
-      setResetNotice(
-        `${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
-      );
+      if (resetCount > 0) {
+        setResetNotice(
+          `${resetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
+        );
+      }
     });
-  }, [mounted, state.tasks, state.streakPaused, state.streakScheduleMode, commitState]);
+  }, [
+    mounted,
+    state.tasks,
+    state.streakGoals,
+    state.streakPaused,
+    globalPausedUntil,
+    state.streakScheduleMode,
+    commitState,
+  ]);
 
   const activeUser: FamilyMember = useMemo(
     () =>
@@ -293,12 +459,26 @@ export default function HomePage() {
 
   const miaDailyTasks = useMemo(() => {
     const childId = childMember?.id ?? "mia";
+    const todayKey = getBerlinTodayKey();
     return state.tasks.filter(
       (t) =>
         t.cadence === "daily" &&
-        (t.assigneeId === childId || t.assigneeId === "any")
+        (t.assigneeId === childId || t.assigneeId === "any") &&
+        !isTaskStreakPausedNow(
+          t,
+          Boolean(state.streakPaused),
+          globalPausedUntil,
+          streakGoalsWithPause,
+          todayKey
+        )
     );
-  }, [state.tasks, childMember?.id]);
+  }, [
+    state.tasks,
+    childMember?.id,
+    state.streakPaused,
+    globalPausedUntil,
+    streakGoalsWithPause,
+  ]);
 
   const allMiaDailyDone =
     miaDailyTasks.length > 0 && miaDailyTasks.every((t) => t.status !== "open");
@@ -358,6 +538,7 @@ export default function HomePage() {
     childMember,
     activeUser,
     isParent,
+    accessToken: auth.session?.access_token ?? null,
     commitState,
     resolveTemplateArea,
     onCloseEditModal: closeEditModal,
@@ -370,9 +551,22 @@ export default function HomePage() {
   );
 
   const visibleTasks = useMemo(() => {
-    const filtered = state.tasks.filter((t) =>
-      filterCadence === "all" ? true : t.cadence === filterCadence
-    );
+    const todayKey = getBerlinTodayKey();
+    const filtered = state.tasks.filter((t) => {
+      if (filterCadence !== "all" && t.cadence !== filterCadence) return false;
+      if (
+        isTaskStreakPausedNow(
+          t,
+          Boolean(state.streakPaused),
+          globalPausedUntil,
+          streakGoalsWithPause,
+          todayKey
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
 
     return [...filtered].sort((a, b) => {
       const rankDiff = getTaskStatusRank(a.status) - getTaskStatusRank(b.status);
@@ -388,7 +582,13 @@ export default function HomePage() {
         sensitivity: "base",
       });
     });
-  }, [state.tasks, filterCadence]);
+  }, [
+    state.tasks,
+    state.streakPaused,
+    globalPausedUntil,
+    streakGoalsWithPause,
+    filterCadence,
+  ]);
 
   const openForAllTasks = useMemo(
     () => visibleTasks.filter((t) => isOpenForAllTask(t)),
@@ -565,6 +765,7 @@ export default function HomePage() {
           isParent={isParent}
           streakPaused={Boolean(state.streakPaused)}
           streakPauseReason={state.streakPauseReason ?? ""}
+          streakPausedUntil={globalPausedUntil ?? ""}
           streakScheduleMode={state.streakScheduleMode ?? "daily"}
           onToggleGlobalPause={actions.toggleGlobalStreakPause}
           onChangeGlobalScheduleMode={actions.changeGlobalStreakScheduleMode}
