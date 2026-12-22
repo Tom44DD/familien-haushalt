@@ -9,6 +9,7 @@ type WishGoalCardProps = {
   wishGoals: WishGoal[];
   tasks: ChoreTask[];
   isParent: boolean;
+  defaultCollapsed?: boolean;
   onSaveGoal: (goal: Omit<WishGoal, "updatedAt">, setAsActive?: boolean) => void;
   onSetActiveGoal: (goalId: string) => void;
   onDeleteGoal: (goalId: string) => void;
@@ -26,6 +27,7 @@ export function WishGoalCard({
   wishGoals,
   tasks,
   isParent,
+  defaultCollapsed = false,
   onSaveGoal,
   onSetActiveGoal,
   onDeleteGoal,
@@ -33,6 +35,7 @@ export function WishGoalCard({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
   const [draftGoalId, setDraftGoalId] = useState<string>(() => `goal-${Date.now()}`);
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -46,6 +49,7 @@ export function WishGoalCard({
   const activeGoal = wishGoals.find((g) => g.active) ?? wishGoals[0] ?? null;
 
   function openCreate() {
+    setCollapsed(false);
     setEditingId(null);
     setDraftGoalId(`goal-${Date.now()}`);
     setTitle("");
@@ -60,6 +64,7 @@ export function WishGoalCard({
   }
 
   function openEdit(goal: WishGoal) {
+    setCollapsed(false);
     setCreatingNew(false);
     setEditingId(goal.id);
     setDraftGoalId(goal.id);
@@ -217,18 +222,30 @@ export function WishGoalCard({
           </p>
         </div>
 
-        {isParent && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
-          >
-            + Neues Ziel
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isParent && wishGoals.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCollapsed((prev) => !prev)}
+              className="rounded-lg border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              {collapsed ? "Einblenden" : "Einklappen"}
+            </button>
+          )}
+
+          {isParent && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+            >
+              + Neues Ziel
+            </button>
+          )}
+        </div>
       </div>
 
-      {wishGoals.length > 0 && (
+      {!collapsed && wishGoals.length > 0 && (
         <div className="space-y-2.5">
           {wishGoals.map((goal) => {
             const p = getProgress(goal);

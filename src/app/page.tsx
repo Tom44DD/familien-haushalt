@@ -26,7 +26,7 @@ import { appendActivityLog } from "@/lib/activityLog";
 import { applyDueChoreResets } from "@/lib/choreReset";
 import { mapEmailToMemberId } from "@/lib/householdAuthMap";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
-import type { Cadence, FamilyMember } from "@/types/household";
+import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 const emptySubscribe = () => () => {};
 const DEFAULT_TEMPLATE_AREA: ChoreTemplate["area"] =
@@ -36,6 +36,36 @@ function resolveTemplateArea(inputArea?: string): ChoreTemplate["area"] {
   if (!inputArea) return DEFAULT_TEMPLATE_AREA;
   const match = CHORE_TEMPLATES.find((t) => t.area === inputArea);
   return match ? match.area : (inputArea as ChoreTemplate["area"]);
+}
+
+function getTaskStatusRank(status: ChoreTask["status"] | string): number {
+  switch (status) {
+    case "open":
+    case "assigned":
+    case "pending":
+    case "todo":
+      return 0;
+    case "completed":
+    case "pending_approval":
+    case "awaiting_approval":
+      return 1;
+    default:
+      return 2;
+  }
+}
+
+function isOpenForAllTask(task: ChoreTask): boolean {
+  const candidate = task as ChoreTask & {
+    openForAll?: boolean;
+    assigneeIds?: string[] | null;
+    assignedToId?: string | null;
+  };
+  if (candidate.openForAll === true) return true;
+  if (!task.assigneeId || task.assigneeId === "any") return true;
+  if (Array.isArray(candidate.assigneeIds) && candidate.assigneeIds.length === 0) {
+    return true;
+  }
+  return false;
 }
 
 export default function HomePage() {
@@ -160,12 +190,27 @@ export default function HomePage() {
     [state.tasks, editingTaskId]
   );
 
-  const visibleTasks = useMemo(
-    () =>
-      state.tasks.filter((t) =>
-        filterCadence === "all" ? true : t.cadence === filterCadence
-      ),
-    [state.tasks, filterCadence]
+  const visibleTasks = useMemo(() => {
+    const filtered = state.tasks.filter((t) =>
+      filterCadence === "all" ? true : t.cadence === filterCadence
+    );
+
+    return [...filtered].sort((a, b) => {
+      const rankDiff = getTaskStatusRank(a.status) - getTaskStatusRank(b.status);
+      if (rankDiff !== 0) return rankDiff;
+
+      const openForAllDiff = Number(isOpenForAllTask(b)) - Number(isOpenForAllTask(a));
+      if (openForAllDiff !== 0) return openForAllDiff;
+
+      return (a.title ?? "").localeCompare(b.title ?? "", "de", {
+        sensitivity: "base",
+      });
+    });
+  }, [state.tasks, filterCadence]);
+
+  const openForAllTasks = useMemo(
+    () => visibleTasks.filter((t) => !t.assigneeId || t.assigneeId === "any"),
+    [visibleTasks]
   );
 
   function selectMember(memberId: string) {
@@ -215,6 +260,45 @@ export default function HomePage() {
     );
   }
 
+  const wishGoalSection = childMember ? (
+    <WishGoalCard
+      key={`wish-goal-${isParent ? "parent" : "child"}`}
+      child={childMember}
+      wishGoals={wishGoals}
+      tasks={state.tasks}
+      isParent={isParent}
+      defaultCollapsed={isParent}
+      onSaveGoal={actions.saveWishGoal}
+      onSetActiveGoal={actions.setActiveWishGoal}
+      onDeleteGoal={actions.deleteWishGoal}
+    />
+  ) : null;
+
+  const rewardCatalogSection = childMember ? (
+    !isParent && activeUser.id === childMember.id ? (
+      <RewardCatalogBar
+        child={childMember}
+        customItems={state.customRewardCatalog ?? []}
+        hiddenDefaultIds={state.hiddenDefaultRewardIds ?? []}
+        allowRequest={true}
+        canManage={false}
+        onRequestReward={actions.requestReward}
+      />
+    ) : isParent ? (
+      <RewardCatalogBar
+        child={childMember}
+        customItems={state.customRewardCatalog ?? []}
+        hiddenDefaultIds={state.hiddenDefaultRewardIds ?? []}
+        allowRequest={false}
+        canManage={true}
+        onRequestReward={actions.requestReward}
+        onSaveCustomItem={actions.saveCustomRewardItem}
+        onDeleteCustomItem={actions.deleteCustomRewardItem}
+        onHideDefaultItem={actions.hideDefaultRewardItem}
+      />
+    ) : null
+  ) : null;
+
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-4 py-6">
       <HouseholdHeader
@@ -259,19 +343,32 @@ export default function HomePage() {
         </div>
       )}
 
-      <MemberCards members={members} />
+      <MemberCards
+        members={members}
+        tasks={visibleTasks}
+        activeUserId={activeUser.id}
+        isParent={isParent}
+        onMarkCompleted={actions.markCompleted}
+        onApprove={actions.approveTask}
+        onReopen={actions.reopenTask}
+        onEditTask={(task) => setEditingTaskId(task.id)}
+      />
 
-      {childMember && (
-        <WishGoalCard
-          child={childMember}
-          wishGoals={wishGoals}
-          tasks={state.tasks}
+      {openForAllTasks.length > 0 && (
+        <TaskList
+          tasks={openForAllTasks}
+          members={members}
+          filterCadence={filterCadence}
           isParent={isParent}
-          onSaveGoal={actions.saveWishGoal}
-          onSetActiveGoal={actions.setActiveWishGoal}
-          onDeleteGoal={actions.deleteWishGoal}
+          onFilterChange={setFilterCadence}
+          onMarkCompleted={actions.markCompleted}
+          onApprove={actions.approveTask}
+          onReopen={actions.reopenTask}
+          onEditTask={(task) => setEditingTaskId(task.id)}
         />
       )}
+
+      {!isParent && wishGoalSection}
 
       {childMember && (
         <StreakGoalsCard
@@ -292,42 +389,7 @@ export default function HomePage() {
         />
       )}
 
-      {childMember && !isParent && activeUser.id === childMember.id && (
-        <RewardCatalogBar
-          child={childMember}
-          customItems={state.customRewardCatalog ?? []}
-          hiddenDefaultIds={state.hiddenDefaultRewardIds ?? []}
-          allowRequest={true}
-          canManage={false}
-          onRequestReward={actions.requestReward}
-        />
-      )}
-
-      {childMember && isParent && (
-        <RewardCatalogBar
-          child={childMember}
-          customItems={state.customRewardCatalog ?? []}
-          hiddenDefaultIds={state.hiddenDefaultRewardIds ?? []}
-          allowRequest={false}
-          canManage={true}
-          onRequestReward={actions.requestReward}
-          onSaveCustomItem={actions.saveCustomRewardItem}
-          onDeleteCustomItem={actions.deleteCustomRewardItem}
-          onHideDefaultItem={actions.hideDefaultRewardItem}
-        />
-      )}
-
-      <TaskList
-        tasks={visibleTasks}
-        members={members}
-        filterCadence={filterCadence}
-        isParent={isParent}
-        onFilterChange={setFilterCadence}
-        onMarkCompleted={actions.markCompleted}
-        onApprove={actions.approveTask}
-        onReopen={actions.reopenTask}
-        onEditTask={(task) => setEditingTaskId(task.id)}
-      />
+      {!isParent && rewardCatalogSection}
 
       <RedemptionList
         redemptions={state.redemptions}
@@ -351,6 +413,9 @@ export default function HomePage() {
       {isParent && <CreateTaskForm onCreate={actions.createTask} />}
 
       <ActivityLogList entries={state.activityLog ?? []} defaultOpen={false} />
+
+      {isParent && wishGoalSection}
+      {isParent && rewardCatalogSection}
 
       {isParent && (
         <footer className="flex flex-wrap items-center justify-end gap-4 pt-2">

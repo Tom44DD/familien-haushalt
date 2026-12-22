@@ -1,6 +1,9 @@
 "use client";
 
+import { useMemo, useState } from "react";
 import { Cadence, ChoreTask, HouseholdMember } from "@/types/household";
+
+type TaskSortMode = "default" | "open_for_all" | "name";
 
 type TaskListProps = {
   tasks: ChoreTask[];
@@ -34,6 +37,16 @@ const STATUS_BADGE: Record<ChoreTask["status"], { label: string; className: stri
   },
 };
 
+function getStatusPriority(status: ChoreTask["status"]): number {
+  if (status === "open") return 0;
+  if (status === "pending_approval") return 1;
+  return 2;
+}
+
+function isOpenForAll(task: ChoreTask): boolean {
+  return !task.assigneeId || task.assigneeId === "any";
+}
+
 export function TaskList({
   tasks,
   members,
@@ -45,9 +58,16 @@ export function TaskList({
   onReopen,
   onEditTask,
 }: TaskListProps) {
+  const [sortMode, setSortMode] = useState<TaskSortMode>("default");
+
+  const memberMap = useMemo(
+    () => new Map(members.map((m) => [m.id, m])),
+    [members]
+  );
+
   function findMember(id?: string) {
     if (!id || id === "any") return undefined;
-    return members.find((m) => m.id === id);
+    return memberMap.get(id);
   }
 
   function memberName(id?: string) {
@@ -56,38 +76,82 @@ export function TaskList({
     return findMember(id)?.name ?? id;
   }
 
+  const sortedTasks = useMemo(() => {
+    const copy = [...tasks];
+    copy.sort((a, b) => {
+      const statusDiff = getStatusPriority(a.status) - getStatusPriority(b.status);
+      if (statusDiff !== 0) return statusDiff;
+
+      if (sortMode === "open_for_all") {
+        const allDiff = Number(isOpenForAll(b)) - Number(isOpenForAll(a));
+        if (allDiff !== 0) return allDiff;
+      }
+
+      if (sortMode === "name") {
+        const nameDiff = a.title.localeCompare(b.title, "de", {
+          sensitivity: "base",
+        });
+        if (nameDiff !== 0) return nameDiff;
+        const allDiff = Number(isOpenForAll(b)) - Number(isOpenForAll(a));
+        if (allDiff !== 0) return allDiff;
+      }
+
+      if (sortMode === "default") {
+        const allDiff = Number(isOpenForAll(b)) - Number(isOpenForAll(a));
+        if (allDiff !== 0) return allDiff;
+      }
+
+      return a.title.localeCompare(b.title, "de", { sensitivity: "base" });
+    });
+    return copy;
+  }, [tasks, sortMode]);
+
   return (
     <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-slate-100">Aufgaben</h2>
-        <div className="flex flex-wrap gap-1.5">
-          {(["all", "once", "daily", "weekly", "monthly"] as const).map((cadence) => (
-            <button
-              key={cadence}
-              type="button"
-              onClick={() => onFilterChange(cadence)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                filterCadence === cadence
-                  ? "bg-emerald-500 text-slate-950"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-              }`}
-            >
-              {CADENCE_LABELS[cadence]}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {(["all", "once", "daily", "weekly", "monthly"] as const).map((cadence) => (
+              <button
+                key={cadence}
+                type="button"
+                onClick={() => onFilterChange(cadence)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  filterCadence === cadence
+                    ? "bg-emerald-500 text-slate-950"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {CADENCE_LABELS[cadence]}
+              </button>
+            ))}
+          </div>
+
+          <select
+            aria-label="Aufgaben sortieren"
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as TaskSortMode)}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
+          >
+            <option value="default">Sortierung: Offen für alle + Name</option>
+            <option value="open_for_all">Sortierung: Offen für alle zuerst</option>
+            <option value="name">Sortierung: Name (A–Z)</option>
+          </select>
         </div>
       </div>
 
-      {tasks.length === 0 ? (
+      {sortedTasks.length === 0 ? (
         <p className="py-4 text-center text-xs text-slate-400">
           Keine Aufgaben für diesen Filter vorhanden.
         </p>
       ) : (
         <ul className="space-y-2.5">
-          {tasks.map((task) => {
+          {sortedTasks.map((task) => {
             const badge = STATUS_BADGE[task.status];
             const assignee = findMember(task.assigneeId);
             const isParentAssignee = assignee?.role === "parent";
+            const openForAll = isOpenForAll(task);
 
             const rewardText: string[] = [];
             if (!isParentAssignee) {
@@ -114,6 +178,11 @@ export function TaskList({
                     >
                       {badge.label}
                     </span>
+                    {openForAll && task.status === "open" && (
+                      <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                        Für alle
+                      </span>
+                    )}
                   </div>
                   {task.description && (
                     <p className="text-xs text-slate-400">{task.description}</p>
@@ -125,7 +194,9 @@ export function TaskList({
                       <span className="text-slate-400">Ohne Guthaben</span>
                     ) : (
                       rewardText.length > 0 && (
-                        <span className="text-emerald-400">Belohnung: {rewardText.join(" + ")}</span>
+                        <span className="text-emerald-400">
+                          Belohnung: {rewardText.join(" + ")}
+                        </span>
                       )
                     )}
                     {task.completedById && (
