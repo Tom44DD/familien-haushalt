@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { sendNotification, setVapidDetails } from "web-push";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+type TaskLike = {
+  cadence?: string;
+  status?: string;
+  assigneeId?: string;
+};
 
 type NotifyBody =
   | {
@@ -21,6 +27,14 @@ type NotifyBody =
       taskTitle: string;
       assignedBy: string;
       householdId?: string;
+    }
+  | {
+      event: "daily_completed";
+      memberId?: string;
+      childName?: string;
+      completedCount?: number;
+      dateKey?: string;
+      householdId?: string;
     };
 
 function normalizeVapidSubject(raw: string): string {
@@ -32,39 +46,111 @@ function normalizeVapidSubject(raw: string): string {
   return `mailto:${trimmed}`;
 }
 
+function getBerlinTodayKey(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 const VAPID_PUBLIC = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
 const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
 const VAPID_SUBJECT = normalizeVapidSubject(
   process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
 );
-const NOTIFY_SECRET = process.env.PUSH_NOTIFY_SECRET ?? process.env.CRON_SECRET ?? "";
+const NOTIFY_SECRET =
+  process.env.PUSH_NOTIFY_SECRET ?? process.env.CRON_SECRET ?? "";
 
 if (VAPID_PUBLIC && VAPID_PRIVATE) {
   setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
 }
 
-function isAuthorized(req: Request): boolean {
-  if (!NOTIFY_SECRET) return false;
-  const authHeader = req.headers.get("authorization");
+function extractBearerToken(req: Request): string | null {
+  const header = req.headers.get("authorization");
+  if (!header) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? match[1] : null;
+}
+
+async function isAuthorized(
+  req: Request,
+  supabase: SupabaseClient
+): Promise<{ ok: boolean; viaSecret: boolean }> {
+  const token = extractBearerToken(req);
   const headerSecret = req.headers.get("x-push-secret");
-  return (
-    authHeader === `Bearer ${NOTIFY_SECRET}` || headerSecret === NOTIFY_SECRET
+
+  if (NOTIFY_SECRET && (token === NOTIFY_SECRET || headerSecret === NOTIFY_SECRET)) {
+    return { ok: true, viaSecret: true };
+  }
+
+  if (!token) {
+    return { ok: false, viaSecret: false };
+  }
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) {
+    return { ok: false, viaSecret: false };
+  }
+
+  return { ok: true, viaSecret: false };
+}
+
+async function verifyDailyTasksCompleted(
+  supabase: SupabaseClient,
+  householdId: string,
+  memberId: string
+): Promise<{ verified: boolean; count: number }> {
+  const { data, error } = await supabase
+    .from("household_state")
+    .select("state")
+    .eq("household_id", householdId)
+    .maybeSingle();
+
+  if (error || !data?.state) {
+    return { verified: false, count: 0 };
+  }
+
+  const rawState = data.state as { tasks?: TaskLike[] };
+  const dailyTasks = (rawState.tasks ?? []).filter(
+    (t) =>
+      t.cadence === "daily" &&
+      (t.assigneeId === memberId || t.assigneeId === "any")
   );
+
+  if (dailyTasks.length === 0) {
+    return { verified: false, count: 0 };
+  }
+
+  const allDone = dailyTasks.every((t) => t.status !== "open");
+  return { verified: allDone, count: dailyTasks.length };
 }
 
 export async function POST(req: Request) {
-  if (!isAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
   if (!VAPID_PUBLIC || !VAPID_PRIVATE) {
-    return NextResponse.json({ error: "VAPID not configured" }, { status: 500 });
+    return NextResponse.json(
+      { error: "VAPID not configured" },
+      { status: 500 }
+    );
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
   if (!supabaseUrl || !serviceKey) {
-    return NextResponse.json({ error: "Supabase service key missing" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Supabase service key missing" },
+      { status: 500 }
+    );
+  }
+
+  const supabase = createClient(supabaseUrl, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const auth = await isAuthorized(req, supabase);
+  if (!auth.ok) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   let body: NotifyBody;
@@ -74,16 +160,13 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const supabase = createClient(supabaseUrl, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
   const householdId = body.householdId ?? "default";
   let query = supabase
     .from("push_subscriptions")
     .select("id, endpoint, p256dh, auth")
     .eq("household_id", householdId);
   let payload = { title: "Haushalt", body: "", tag: "household", url: "/" };
+  let dedupeKey: string | null = null;
 
   if (body.event === "task_completed") {
     query = query.eq("role", "parent");
@@ -109,12 +192,60 @@ export async function POST(req: Request) {
       tag: `task-assigned-${body.assigneeId}`,
       url: "/",
     };
+  } else if (body.event === "daily_completed") {
+    const memberId = body.memberId ?? "mia";
+    const childName = body.childName ?? "Mia";
+    const dateKey = body.dateKey ?? getBerlinTodayKey();
+
+    let completedCount = Math.max(1, Number(body.completedCount) || 1);
+    if (!auth.viaSecret) {
+      const check = await verifyDailyTasksCompleted(
+        supabase,
+        householdId,
+        memberId
+      );
+      if (!check.verified) {
+        return NextResponse.json(
+          { error: "Daily tasks are not all completed yet" },
+          { status: 409 }
+        );
+      }
+      completedCount = check.count;
+    }
+
+    dedupeKey = `daily_completed:${householdId}:${memberId}:${dateKey}`;
+    const { error: lockError } = await supabase
+      .from("push_dispatch_log")
+      .insert({ key: dedupeKey });
+
+    if (lockError) {
+      if (lockError.code === "23505") {
+        return NextResponse.json({
+          ok: true,
+          sent: 0,
+          cleaned: 0,
+          deduplicated: true,
+        });
+      }
+      return NextResponse.json({ error: lockError.message }, { status: 500 });
+    }
+
+    query = query.eq("member_id", memberId);
+    payload = {
+      title: `Glückwunsch, ${childName}!`,
+      body: `Toll gemacht – alle ${completedCount} täglichen Aufgaben für heute sind erledigt.`,
+      tag: `daily-completed-${memberId}`,
+      url: "/",
+    };
   } else {
     return NextResponse.json({ error: "Unsupported event" }, { status: 400 });
   }
 
   const { data: subs, error } = await query;
   if (error) {
+    if (dedupeKey) {
+      await supabase.from("push_dispatch_log").delete().eq("key", dedupeKey);
+    }
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 

@@ -85,6 +85,13 @@ type PushNotifyPayload =
       assigneeId: string;
       taskTitle: string;
       assignedBy: string;
+    }
+  | {
+      event: "daily_completed";
+      memberId: string;
+      childName: string;
+      completedCount: number;
+      dateKey: string;
     };
 
 const PARENT_MEMBER_IDS = new Set(["tom", "romina"]);
@@ -97,14 +104,76 @@ function isParentAssigneeId(
   return members.some((m) => m.id === assigneeId && m.role === "parent");
 }
 
-function notifyPush(payload: PushNotifyPayload) {
+function getBerlinTodayKey(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+async function notifyPush(
+  payload: PushNotifyPayload,
+  accessToken?: string | null
+): Promise<void> {
   if (typeof window === "undefined") return;
-  void fetch("/api/push/notify", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    keepalive: true,
-  }).catch(() => {});
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  try {
+    await fetch("/api/push/notify", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+  } catch {
+    // Netzwerkfehler beim Push-Versand ignorieren
+  }
+}
+
+function collectDailyCompletedPayload(
+  prevState: HouseholdState,
+  nextState: HouseholdState,
+  childMember?: FamilyMember
+): Extract<PushNotifyPayload, { event: "daily_completed" }> | null {
+  if (typeof window === "undefined") return null;
+  const childId = childMember?.id ?? "mia";
+  const childName = childMember?.name ?? "Mia";
+
+  const prevDaily = prevState.tasks.filter(
+    (t) =>
+      t.cadence === "daily" &&
+      (t.assigneeId === childId || t.assigneeId === "any")
+  );
+  const nextDaily = nextState.tasks.filter(
+    (t) =>
+      t.cadence === "daily" &&
+      (t.assigneeId === childId || t.assigneeId === "any")
+  );
+
+  if (nextDaily.length === 0) return null;
+
+  const hadOpenBefore = prevDaily.some((t) => t.status === "open");
+  const allDoneNow = nextDaily.every((t) => t.status !== "open");
+  if (!hadOpenBefore || !allDoneNow) return null;
+
+  const dateKey = getBerlinTodayKey();
+  const storageKey = `household:mia-daily-push-sent:${dateKey}`;
+  if (window.localStorage.getItem(storageKey)) return null;
+  window.localStorage.setItem(storageKey, "1");
+
+  return {
+    event: "daily_completed",
+    memberId: childId,
+    childName,
+    completedCount: nextDaily.length,
+    dateKey,
+  };
 }
 
 function normalizeStreakRewardType(
@@ -142,6 +211,7 @@ type UseHouseholdActionsParams = {
   childMember?: FamilyMember;
   activeUser: FamilyMember;
   isParent: boolean;
+  accessToken?: string | null;
   commitState: CommitState;
   resolveTemplateArea: (inputArea?: string) => ChoreTemplate["area"];
   onCloseEditModal: () => void;
@@ -154,6 +224,7 @@ export function useHouseholdActions({
   childMember,
   activeUser,
   isParent,
+  accessToken,
   commitState,
   resolveTemplateArea,
   onCloseEditModal,
@@ -386,26 +457,52 @@ export function useHouseholdActions({
       const snapshot = latestStateRef.current;
       const nextPreview = applyMarkTaskCompleted(snapshot, actor, taskId, now);
       const taskTitle = snapshot.tasks.find((t) => t.id === taskId)?.title;
+      const dailyPayload =
+        nextPreview !== snapshot
+          ? collectDailyCompletedPayload(snapshot, nextPreview, childMember)
+          : null;
 
-      void commitState((prev) =>
-        applyMarkTaskCompleted(prev, actor, taskId, now)
-      );
-
-      if (nextPreview !== snapshot && taskTitle) {
-        notifyPush({
-          event: "task_completed",
-          actorName: activeUser.name,
-          taskTitle,
-        });
-      }
+      void (async () => {
+        await commitState((prev) =>
+          applyMarkTaskCompleted(prev, actor, taskId, now)
+        );
+        if (nextPreview !== snapshot && taskTitle) {
+          await notifyPush(
+            {
+              event: "task_completed",
+              actorName: activeUser.name,
+              taskTitle,
+            },
+            accessToken
+          );
+          if (dailyPayload) {
+            await notifyPush(dailyPayload, accessToken);
+          }
+        }
+      })();
     },
-    [activeUser.name, actor, commitState]
+    [accessToken, activeUser.name, actor, childMember, commitState]
   );
 
   const approveTask = useCallback(
-    (taskId: string) =>
-      runParent((prev, now) => applyApproveTask(prev, actor, taskId, now)),
-    [actor, runParent]
+    (taskId: string) => {
+      if (!isParent) return;
+      const now = new Date().toISOString();
+      const snapshot = latestStateRef.current;
+      const nextPreview = applyApproveTask(snapshot, actor, taskId, now);
+      const dailyPayload =
+        nextPreview !== snapshot
+          ? collectDailyCompletedPayload(snapshot, nextPreview, childMember)
+          : null;
+
+      void (async () => {
+        await commitState((prev) => applyApproveTask(prev, actor, taskId, now));
+        if (dailyPayload) {
+          await notifyPush(dailyPayload, accessToken);
+        }
+      })();
+    },
+    [accessToken, actor, childMember, commitState, isParent]
   );
 
   const reopenTask = useCallback(
@@ -430,20 +527,25 @@ export function useHouseholdActions({
             }
           : input;
 
-      void commitState((prev) =>
-        applyCreateTask(prev, actor, sanitizedInput, resolveTemplateArea, now)
-      );
-
-      if (input.assigneeId !== "any") {
-        notifyPush({
-          event: "task_assigned",
-          assigneeId: input.assigneeId,
-          taskTitle: input.title,
-          assignedBy: activeUser.name,
-        });
-      }
+      void (async () => {
+        await commitState((prev) =>
+          applyCreateTask(prev, actor, sanitizedInput, resolveTemplateArea, now)
+        );
+        if (input.assigneeId !== "any") {
+          await notifyPush(
+            {
+              event: "task_assigned",
+              assigneeId: input.assigneeId,
+              taskTitle: input.title,
+              assignedBy: activeUser.name,
+            },
+            accessToken
+          );
+        }
+      })();
     },
     [
+      accessToken,
       activeUser.name,
       actor,
       commitState,
@@ -488,74 +590,80 @@ export function useHouseholdActions({
         Boolean(childMember) &&
         template.assigneeId === childMember?.id;
 
-      void commitState((prev) => {
-        const nextAfterTask = applyCreateTask(
-          prev,
-          actor,
-          {
+      void (async () => {
+        await commitState((prev) => {
+          const nextAfterTask = applyCreateTask(
+            prev,
+            actor,
+            {
+              title: template.title,
+              description: template.description,
+              cadence: template.cadence,
+              dueDate: resolvedDueDate,
+              assigneeId: template.assigneeId,
+              rewardType: parentAssignee ? "screen_time_min" : template.rewardType,
+              screenTimeMin: parentAssignee ? 0 : template.screenTimeMin,
+              moneyEur: parentAssignee ? 0 : template.moneyEur,
+              saveAsTemplate: false,
+              streak: streakConfig,
+            },
+            resolveTemplateArea,
+            now
+          );
+
+          if (!shouldCreateGoal || !childMember) {
+            return nextAfterTask;
+          }
+
+          const existingGoals = nextAfterTask.streakGoals ?? [];
+          const normalizedTitle = template.title.trim().toLowerCase();
+          const alreadyExists = existingGoals.some(
+            (g) => g.title.trim().toLowerCase() === normalizedTitle
+          );
+
+          if (alreadyExists) {
+            return nextAfterTask;
+          }
+
+          const goalRewardType: StreakRewardType =
+            template.rewardType === "money_eur" ? "money_eur" : "screen_time_min";
+          const goalRewardAmount =
+            goalRewardType === "money_eur"
+              ? Math.max(0.5, Number(template.moneyEur) || 0.5)
+              : Math.max(5, Number(template.screenTimeMin) || 15);
+
+          const goalPayload: StreakGoalInput = {
             title: template.title,
-            description: template.description,
-            cadence: template.cadence,
-            dueDate: resolvedDueDate,
-            assigneeId: template.assigneeId,
-            rewardType: parentAssignee ? "screen_time_min" : template.rewardType,
-            screenTimeMin: parentAssignee ? 0 : template.screenTimeMin,
-            moneyEur: parentAssignee ? 0 : template.moneyEur,
-            saveAsTemplate: false,
-            streak: streakConfig,
-          },
-          resolveTemplateArea,
-          now
-        );
+            targetDays,
+            rewardType: goalRewardType,
+            rewardAmount: goalRewardAmount,
+            active: true,
+            milestones: [7, 14, 30],
+            claimedMilestones: [],
+            scheduleMode:
+              streakConfig?.scheduleMode ?? prev.streakScheduleMode ?? "daily",
+            paused: streakConfig?.paused ?? prev.streakPaused ?? false,
+            pauseReason: streakConfig?.pauseReason ?? prev.streakPauseReason,
+          };
 
-        if (!shouldCreateGoal || !childMember) {
-          return nextAfterTask;
-        }
-
-        const existingGoals = nextAfterTask.streakGoals ?? [];
-        const normalizedTitle = template.title.trim().toLowerCase();
-        const alreadyExists = existingGoals.some(
-          (g) => g.title.trim().toLowerCase() === normalizedTitle
-        );
-
-        if (alreadyExists) {
-          return nextAfterTask;
-        }
-
-        const goalRewardType: StreakRewardType =
-          template.rewardType === "money_eur" ? "money_eur" : "screen_time_min";
-        const goalRewardAmount =
-          goalRewardType === "money_eur"
-            ? Math.max(0.5, Number(template.moneyEur) || 0.5)
-            : Math.max(5, Number(template.screenTimeMin) || 15);
-
-        const goalPayload: StreakGoalInput = {
-          title: template.title,
-          targetDays,
-          rewardType: goalRewardType,
-          rewardAmount: goalRewardAmount,
-          active: true,
-          milestones: [7, 14, 30],
-          claimedMilestones: [],
-          scheduleMode:
-            streakConfig?.scheduleMode ?? prev.streakScheduleMode ?? "daily",
-          paused: streakConfig?.paused ?? prev.streakPaused ?? false,
-          pauseReason: streakConfig?.pauseReason ?? prev.streakPauseReason,
-        };
-
-        return applySaveStreakGoal(nextAfterTask, actor, goalPayload, now);
-      });
-
-      if (template.assigneeId !== "any") {
-        notifyPush({
-          event: "task_assigned",
-          assigneeId: template.assigneeId,
-          taskTitle: template.title,
-          assignedBy: activeUser.name,
+          return applySaveStreakGoal(nextAfterTask, actor, goalPayload, now);
         });
-      }
+
+        if (template.assigneeId !== "any") {
+          await notifyPush(
+            {
+              event: "task_assigned",
+              assigneeId: template.assigneeId,
+              taskTitle: template.title,
+              assignedBy: activeUser.name,
+            },
+            accessToken
+          );
+        }
+      })();
     },
     [
+      accessToken,
       activeUser.name,
       actor,
       childMember,
@@ -629,22 +737,34 @@ export function useHouseholdActions({
           }
         : patch;
 
-      void commitState((prev) =>
-        applyUpdateTask(prev, actor, taskId, sanitizedPatch, now)
-      );
-
-      if (shouldNotifyAssignee) {
-        notifyPush({
-          event: "task_assigned",
-          assigneeId: patch.assigneeId,
-          taskTitle: patch.title,
-          assignedBy: activeUser.name,
-        });
-      }
+      void (async () => {
+        await commitState((prev) =>
+          applyUpdateTask(prev, actor, taskId, sanitizedPatch, now)
+        );
+        if (shouldNotifyAssignee) {
+          await notifyPush(
+            {
+              event: "task_assigned",
+              assigneeId: patch.assigneeId,
+              taskTitle: patch.title,
+              assignedBy: activeUser.name,
+            },
+            accessToken
+          );
+        }
+      })();
 
       onCloseEditModal();
     },
-    [activeUser.name, actor, commitState, isParent, members, onCloseEditModal]
+    [
+      accessToken,
+      activeUser.name,
+      actor,
+      commitState,
+      isParent,
+      members,
+      onCloseEditModal,
+    ]
   );
 
   const deleteTask = useCallback(
@@ -674,21 +794,25 @@ export function useHouseholdActions({
         now
       );
 
-      void commitState((prev) => {
-        const liveChild =
-          prev.members.find((m) => m.id === childMember.id) ?? childMember;
-        return applyRequestScreenTime(prev, liveChild, minutes, now);
-      });
-
-      if (nextPreview !== snapshot) {
-        notifyPush({
-          event: "reward_requested",
-          actorName: childMember.name,
-          label: `${minutes} Min. Handy-Spielzeit`,
+      void (async () => {
+        await commitState((prev) => {
+          const liveChild =
+            prev.members.find((m) => m.id === childMember.id) ?? childMember;
+          return applyRequestScreenTime(prev, liveChild, minutes, now);
         });
-      }
+        if (nextPreview !== snapshot) {
+          await notifyPush(
+            {
+              event: "reward_requested",
+              actorName: childMember.name,
+              label: `${minutes} Min. Handy-Spielzeit`,
+            },
+            accessToken
+          );
+        }
+      })();
     },
-    [childMember, commitState]
+    [accessToken, childMember, commitState]
   );
 
   const requestReward = useCallback(
@@ -705,21 +829,25 @@ export function useHouseholdActions({
         now
       );
 
-      void commitState((prev) => {
-        const liveChild =
-          prev.members.find((m) => m.id === childMember.id) ?? childMember;
-        return applyRequestReward(prev, liveChild, item, now);
-      });
-
-      if (nextPreview !== snapshot) {
-        notifyPush({
-          event: "reward_requested",
-          actorName: childMember.name,
-          label: item.label,
+      void (async () => {
+        await commitState((prev) => {
+          const liveChild =
+            prev.members.find((m) => m.id === childMember.id) ?? childMember;
+          return applyRequestReward(prev, liveChild, item, now);
         });
-      }
+        if (nextPreview !== snapshot) {
+          await notifyPush(
+            {
+              event: "reward_requested",
+              actorName: childMember.name,
+              label: item.label,
+            },
+            accessToken
+          );
+        }
+      })();
     },
-    [childMember, commitState]
+    [accessToken, childMember, commitState]
   );
 
   const fulfillRedemption = useCallback(

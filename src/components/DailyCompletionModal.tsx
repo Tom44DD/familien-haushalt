@@ -1,0 +1,99 @@
+"use client";
+
+type DailyCompletionModalProps = {
+  open: boolean;
+  childName?: string;
+  completedCount: number;
+  onClose: () => void;
+};
+
+export function DailyCompletionModal({
+  open,
+  childName = "Mia",
+  completedCount,
+  onClose,
+}: DailyCompletionModalProps) {
+  if (!open) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="daily-done-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+    >
+      <div className="w-full max-w-sm space-y-4 rounded-2xl border border-emerald-500/40 bg-slate-900 p-6 text-center shadow-2xl">
+        <div className="mx-auto flex h-24 w-24 items-center justify-center rounded-full bg-emerald-500/10 ring-1 ring-emerald-500/30">
+          <svg
+            viewBox="0 0 96 96"
+            className="h-20 w-20"
+            aria-hidden="true"
+          >
+            {/* Krone */}
+            <path
+              d="M28 30 L34 16 L48 26 L62 16 L68 30 Z"
+              fill="#fbbf24"
+              stroke="#f59e0b"
+              strokeWidth="2"
+              strokeLinejoin="round"
+            />
+            {/* Katzenkopf */}
+            <path
+              d="M24 36 L32 52 A22 20 0 1 0 64 52 L72 36 L58 42 Q48 40 38 42 Z"
+              fill="#f8fafc"
+            />
+            {/* Augen */}
+            <path
+              d="M36 56 Q40 51 44 56"
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="3"
+              strokeLinecap="round"
+            />
+            <path
+              d="M52 56 Q56 51 60 56"
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="3"
+              strokeLinecap="round"
+            />
+            {/* Nase & Grinsen */}
+            <polygon points="48,60 45,64 51,64" fill="#fb7185" />
+            <path
+              d="M42 67 Q48 73 54 67"
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+            />
+            {/* Konfetti */}
+            <circle cx="18" cy="28" r="3" fill="#34d399" />
+            <circle cx="78" cy="30" r="3" fill="#38bdf8" />
+            <rect x="74" y="66" width="6" height="6" rx="1" fill="#fbbf24" />
+            <rect x="16" y="64" width="6" height="6" rx="1" fill="#f472b6" />
+          </svg>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
+            Tagesziel geschafft
+          </p>
+          <h3 id="daily-done-title" className="text-xl font-bold text-slate-100">
+            Glückwunsch, {childName}!
+          </h3>
+          <p className="text-sm text-slate-300">
+            Toll gemacht – alle {completedCount} täglichen Aufgaben für heute sind erledigt.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
+        >
+          Super, danke!
+        </button>
+      </div>
+    </div>
+  );
+}

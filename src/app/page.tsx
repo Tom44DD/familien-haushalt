@@ -6,6 +6,7 @@ import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
 import { CreateTaskForm } from "@/components/CreateTaskForm";
+import { DailyCompletionModal } from "@/components/DailyCompletionModal";
 import { EditTaskModal } from "@/components/EditTaskModal";
 import { HouseholdHeader } from "@/components/HouseholdHeader";
 import { MemberCards } from "@/components/MemberCards";
@@ -38,6 +39,15 @@ function resolveTemplateArea(inputArea?: string): ChoreTemplate["area"] {
   if (!inputArea) return DEFAULT_TEMPLATE_AREA;
   const match = CHORE_TEMPLATES.find((t) => t.area === inputArea);
   return match ? match.area : (inputArea as ChoreTemplate["area"]);
+}
+
+function getBerlinTodayKey(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 }
 
 function getTaskStatusRank(status: ChoreTask["status"] | string): number {
@@ -108,7 +118,9 @@ export default function HomePage() {
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [showDailyCelebration, setShowDailyCelebration] = useState(false);
   const autoResetSignatureRef = useRef<string | null>(null);
+  const dailyCelebrationKeyRef = useRef<string | null>(null);
 
   const sessionKey = auth.session?.user?.id ?? null;
 
@@ -279,6 +291,53 @@ export default function HomePage() {
     return members.find((m) => m.role === "child");
   }, [isChildAccount, activeUser, members]);
 
+  const miaDailyTasks = useMemo(() => {
+    const childId = childMember?.id ?? "mia";
+    return state.tasks.filter(
+      (t) =>
+        t.cadence === "daily" &&
+        (t.assigneeId === childId || t.assigneeId === "any")
+    );
+  }, [state.tasks, childMember?.id]);
+
+  const allMiaDailyDone =
+    miaDailyTasks.length > 0 && miaDailyTasks.every((t) => t.status !== "open");
+
+  useEffect(() => {
+    if (!mounted || !allMiaDailyDone || typeof window === "undefined") return;
+    if (!isChildAccount && activeUser.id !== (childMember?.id ?? "mia")) return;
+
+    const todayKey = getBerlinTodayKey();
+    const storageKey = `household:mia-daily-celebrated:${todayKey}`;
+    if (dailyCelebrationKeyRef.current === storageKey) return;
+    if (window.localStorage.getItem(storageKey)) {
+      dailyCelebrationKeyRef.current = storageKey;
+      return;
+    }
+
+    dailyCelebrationKeyRef.current = storageKey;
+    window.localStorage.setItem(storageKey, "1");
+    setShowDailyCelebration(true);
+
+    if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification(`Glückwunsch, ${childMember?.name ?? "Mia"}!`, {
+          body: `Toll gemacht – alle ${miaDailyTasks.length} täglichen Aufgaben für heute sind erledigt.`,
+        });
+      } catch {
+        // Fallback bleibt das Modal
+      }
+    }
+  }, [
+    mounted,
+    allMiaDailyDone,
+    isChildAccount,
+    activeUser.id,
+    childMember?.id,
+    childMember?.name,
+    miaDailyTasks.length,
+  ]);
+
   const headerMembers = useMemo(() => {
     if (isChildAccount) {
       return members.filter((m) => m.id === activeUser.id);
@@ -354,8 +413,10 @@ export default function HomePage() {
 
   function handleSignOut() {
     autoResetSignatureRef.current = null;
+    dailyCelebrationKeyRef.current = null;
     setEditingTaskId(null);
     setResetNotice(null);
+    setShowDailyCelebration(false);
     setSessionOverrideUserId(null);
     setLinkedAccount(null);
     pin.lockParentMode();
@@ -573,6 +634,13 @@ export default function HomePage() {
           </button>
         </footer>
       )}
+
+      <DailyCompletionModal
+        open={showDailyCelebration}
+        childName={childMember?.name ?? "Mia"}
+        completedCount={miaDailyTasks.length}
+        onClose={() => setShowDailyCelebration(false)}
+      />
 
       {isParent && editingTask && (
         <EditTaskModal
