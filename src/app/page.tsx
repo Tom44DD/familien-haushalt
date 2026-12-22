@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
@@ -20,6 +20,7 @@ import { WishGoalCard } from "@/components/WishGoalCard";
 import { CHORE_TEMPLATES, type ChoreTemplate } from "@/data/choreTemplates";
 import { INITIAL_HOUSEHOLD_STATE } from "@/data/seed";
 import { useActiveHouseholdMember } from "@/hooks/useActiveHouseholdMember";
+import { useDailyCelebration } from "@/hooks/useDailyCelebration";
 import { useHouseholdActions } from "@/hooks/useHouseholdActions";
 import { useHouseholdAuth } from "@/hooks/useHouseholdAuth";
 import { useHouseholdSync } from "@/hooks/useHouseholdSync";
@@ -103,7 +104,6 @@ export default function HomePage() {
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
-  const [showDailyCelebration, setShowDailyCelebration] = useState(false);
   const autoResetSignatureRef = useRef<string | null>(null);
   const dailyCelebrationKeyRef = useRef<string | null>(null);
 
@@ -202,40 +202,19 @@ export default function HomePage() {
   const allMiaDailyDone =
     miaDailyTasks.length > 0 && miaDailyTasks.every((t) => t.status !== "open");
 
-  useEffect(() => {
-    if (!mounted || !allMiaDailyDone || typeof window === "undefined") return;
-    if (!isChildAccount && activeUser.id !== (childMember?.id ?? "mia")) return;
-
-    const todayKey = getBerlinTodayKey();
-    const storageKey = `household:mia-daily-celebrated:${todayKey}`;
-    if (dailyCelebrationKeyRef.current === storageKey) return;
-    if (window.localStorage.getItem(storageKey)) {
-      dailyCelebrationKeyRef.current = storageKey;
-      return;
-    }
-
-    dailyCelebrationKeyRef.current = storageKey;
-    window.localStorage.setItem(storageKey, "1");
-    setShowDailyCelebration(true);
-
-    if ("Notification" in window && Notification.permission === "granted") {
-      try {
-        new Notification(`Glückwunsch, ${childMember?.name ?? "Mia"}!`, {
-          body: `Toll gemacht – alle ${miaDailyTasks.length} täglichen Aufgaben für heute sind erledigt.`,
-        });
-      } catch {
-        // Fallback bleibt das Modal
-      }
-    }
-  }, [
+  const {
+    showCelebration: showDailyCelebration,
+    closeCelebration: closeDailyCelebration,
+  } = useDailyCelebration({
     mounted,
-    allMiaDailyDone,
+    allDailyDone: allMiaDailyDone,
     isChildAccount,
-    activeUser.id,
-    childMember?.id,
-    childMember?.name,
-    miaDailyTasks.length,
-  ]);
+    activeUserId: activeUser.id,
+    childId: childMember?.id ?? "mia",
+    childName: childMember?.name ?? "Mia",
+    completedCount: miaDailyTasks.length,
+    resetKeyRef: dailyCelebrationKeyRef,
+  });
 
   const headerMembers = useMemo(() => {
     if (isChildAccount) {
@@ -335,7 +314,7 @@ export default function HomePage() {
     dailyCelebrationKeyRef.current = null;
     setEditingTaskId(null);
     setResetNotice(null);
-    setShowDailyCelebration(false);
+    closeDailyCelebration();
     setSessionOverrideUserId(null);
     clearLinkedAccount();
     pin.lockParentMode();
@@ -559,7 +538,7 @@ export default function HomePage() {
         open={showDailyCelebration}
         childName={childMember?.name ?? "Mia"}
         completedCount={miaDailyTasks.length}
-        onClose={() => setShowDailyCelebration(false)}
+        onClose={closeDailyCelebration}
       />
 
       {isParent && editingTask && (
