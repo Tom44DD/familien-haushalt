@@ -15,6 +15,8 @@ type TaskListProps = {
   onApprove: (taskId: string) => void;
   onReopen: (taskId: string) => void;
   onEditTask: (task: ChoreTask) => void;
+  onSkipToday?: (taskId: string) => void;
+  onUnskipToday?: (taskId: string) => void;
 };
 
 type TaskWithOpenMeta = ChoreTask & {
@@ -90,6 +92,13 @@ function normalizeDueDateKey(dueDate?: string): string | null {
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.toISOString().slice(0, 10);
+}
+
+function isDueOnceTodayOrOverdue(task: ChoreTask, todayKey: string): boolean {
+  if (task.cadence !== "once" || task.status === "approved") return false;
+  const dueKey = normalizeDueDateKey(task.dueDate);
+  if (!dueKey) return false;
+  return dueKey <= todayKey;
 }
 
 function getDueBadge(
@@ -169,6 +178,8 @@ export function TaskList({
   onApprove,
   onReopen,
   onEditTask,
+  onSkipToday,
+  onUnskipToday,
 }: TaskListProps) {
   const [sortMode, setSortMode] = useState<TaskSortMode>("default");
   const todayKey = useMemo(() => getTodayIsoDate(), []);
@@ -192,6 +203,10 @@ export function TaskList({
   const sortedTasks = useMemo(() => {
     const copy = [...tasks];
     copy.sort((a, b) => {
+      const aSkipped = a.cadence === "daily" && a.skippedDate === todayKey;
+      const bSkipped = b.cadence === "daily" && b.skippedDate === todayKey;
+      if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
+
       const statusDiff = getStatusPriority(a.status) - getStatusPriority(b.status);
       if (statusDiff !== 0) return statusDiff;
 
@@ -244,24 +259,78 @@ export function TaskList({
   }, [tasks, sortMode, filterCadence, todayKey]);
 
   const groupedTasks = useMemo(() => {
+    const isDueOnce = (t: ChoreTask) => isDueOnceTodayOrOverdue(t, todayKey);
+
+    if (filterCadence === "daily") {
+      const dueOnceItems = sortedTasks.filter(isDueOnce);
+      const dailyItems = sortedTasks.filter((t) => t.cadence === "daily");
+      const items = [...dueOnceItems, ...dailyItems];
+      const meta = CADENCE_META.daily;
+      return items.length > 0
+        ? [
+            {
+              cadence: "daily" as Cadence,
+              label: meta.label,
+              hint: meta.hint,
+              badgeClass: meta.badgeClass,
+              items,
+            },
+          ]
+        : [];
+    }
+
+    if (filterCadence === "once") {
+      const remainingOnce = sortedTasks.filter(
+        (t) => t.cadence === "once" && !isDueOnce(t)
+      );
+      const meta = CADENCE_META.once;
+      return remainingOnce.length > 0
+        ? [
+            {
+              cadence: "once" as Cadence,
+              label: meta.label,
+              hint: meta.hint,
+              badgeClass: meta.badgeClass,
+              items: remainingOnce,
+            },
+          ]
+        : [];
+    }
+
     const order = filterCadence === "all" ? CADENCE_ORDER : [filterCadence];
     return order
       .map((cadence) => {
         const meta = CADENCE_META[cadence];
+        let items: ChoreTask[];
+
+        if (cadence === "daily") {
+          const dueOnceItems = sortedTasks.filter(isDueOnce);
+          const dailyItems = sortedTasks.filter((t) => t.cadence === "daily");
+          items = [...dueOnceItems, ...dailyItems];
+        } else if (cadence === "once") {
+          items = sortedTasks.filter(
+            (t) => t.cadence === "once" && !isDueOnce(t)
+          );
+        } else {
+          items = sortedTasks.filter((t) => t.cadence === cadence);
+        }
+
         return {
           cadence,
           label: meta.label,
           hint: meta.hint,
           badgeClass: meta.badgeClass,
-          items: sortedTasks.filter((t) => t.cadence === cadence),
+          items,
         };
       })
       .filter((group) => group.items.length > 0);
-  }, [sortedTasks, filterCadence]);
+  }, [sortedTasks, filterCadence, todayKey]);
 
   function renderTaskRow(task: ChoreTask) {
     const badge = STATUS_BADGE[task.status];
     const dueBadge = getDueBadge(task, todayKey);
+    const isSkippedToday =
+      task.cadence === "daily" && task.skippedDate === todayKey;
     const assignee = findMember(task.assigneeId);
     const isParentAssignee = assignee?.role === "parent";
     const openForAll = isOpenForAll(task);
@@ -283,9 +352,11 @@ export function TaskList({
       <li
         key={task.id}
         className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center ${
-          dueBadge?.isOverdue && task.status === "open"
-            ? "border-rose-500/40 bg-rose-950/20"
-            : "border-slate-800 bg-slate-950/70"
+          isSkippedToday
+            ? "border-slate-800/80 bg-slate-950/40 opacity-65"
+            : dueBadge?.isOverdue && task.status === "open"
+              ? "border-rose-500/40 bg-rose-950/20"
+              : "border-slate-800 bg-slate-950/70"
         }`}
       >
         <div className="space-y-1">
@@ -298,6 +369,11 @@ export function TaskList({
             >
               {badge.label}
             </span>
+            {isSkippedToday && (
+              <span className="rounded-full bg-slate-700/60 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                Heute ausgesetzt
+              </span>
+            )}
             {dueBadge && (
               <span
                 className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${dueBadge.className}`}
@@ -305,7 +381,7 @@ export function TaskList({
                 {dueBadge.label}
               </span>
             )}
-            {openForAll && task.status === "open" && (
+            {openForAll && task.status === "open" && !isSkippedToday && (
               <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
                 Für alle
               </span>
@@ -336,13 +412,36 @@ export function TaskList({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {task.status === "open" && (
+          {task.status === "open" && !isSkippedToday && (
             <button
               type="button"
               onClick={() => onMarkCompleted(task.id)}
               className="rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
             >
               {isParent ? "Erledigt melden" : "Geschafft!"}
+            </button>
+          )}
+
+          {task.cadence === "daily" &&
+            task.status === "open" &&
+            !isSkippedToday &&
+            onSkipToday && (
+              <button
+                type="button"
+                onClick={() => onSkipToday(task.id)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Heute aussetzen
+              </button>
+            )}
+
+          {task.cadence === "daily" && isSkippedToday && onUnskipToday && (
+            <button
+              type="button"
+              onClick={() => onUnskipToday(task.id)}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+            >
+              Doch heute machen
             </button>
           )}
 

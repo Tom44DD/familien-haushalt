@@ -78,6 +78,7 @@ export interface ChoreTask {
   description: string;
   cadence: Cadence;
   dueDate?: string;
+  skippedDate?: string;
   assigneeId: string | "any";
   rewardType: RewardType;
   screenTimeMin: number;

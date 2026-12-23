@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 interface MemberCardsProps {
@@ -11,6 +12,8 @@ interface MemberCardsProps {
   onApprove?: (taskId: string) => void;
   onReopen?: (taskId: string) => void;
   onEditTask?: (task: ChoreTask) => void;
+  onSkipToday?: (taskId: string) => void;
+  onUnskipToday?: (taskId: string) => void;
 }
 
 const CADENCE_ORDER: Cadence[] = ["daily", "weekly", "monthly", "once"];
@@ -65,6 +68,15 @@ const STATUS_LABEL: Record<
   },
 };
 
+function getTodayIsoDate(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 function getStatusPriority(status: ChoreTask["status"]): number {
   if (status === "open") return 0;
   if (status === "pending_approval") return 1;
@@ -92,7 +104,11 @@ export function MemberCards({
   onApprove,
   onReopen,
   onEditTask,
+  onSkipToday,
+  onUnskipToday,
 }: MemberCardsProps) {
+  const todayKey = useMemo(() => getTodayIsoDate(), []);
+
   return (
     <section className="grid gap-4 sm:grid-cols-3">
       {members.map((m) => {
@@ -100,6 +116,10 @@ export function MemberCards({
         const memberTasks = tasks
           .filter((t) => t.assigneeId === m.id)
           .sort((a, b) => {
+            const aSkipped = a.cadence === "daily" && a.skippedDate === todayKey;
+            const bSkipped = b.cadence === "daily" && b.skippedDate === todayKey;
+            if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
+
             const rankDiff =
               getStatusPriority(a.status) - getStatusPriority(b.status);
             if (rankDiff !== 0) return rankDiff;
@@ -199,32 +219,74 @@ export function MemberCards({
                         <ul className="space-y-2">
                           {group.items.map((task) => {
                             const badge = STATUS_LABEL[task.status];
+                            const isSkippedToday =
+                              task.cadence === "daily" &&
+                              task.skippedDate === todayKey;
+
                             return (
                               <li
                                 key={task.id}
-                                className="rounded-lg border border-slate-800/90 bg-slate-950/70 p-2.5"
+                                className={`rounded-lg border p-2.5 ${
+                                  isSkippedToday
+                                    ? "border-slate-800/70 bg-slate-950/40 opacity-65"
+                                    : "border-slate-800/90 bg-slate-950/70"
+                                }`}
                               >
                                 <div className="flex items-start justify-between gap-2">
                                   <span className="text-xs font-medium text-slate-100">
                                     {task.title}
                                   </span>
-                                  <span
-                                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
-                                  >
-                                    {badge.label}
-                                  </span>
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    {isSkippedToday && (
+                                      <span className="rounded-full bg-slate-700/60 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                        Ausgesetzt
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
+                                    >
+                                      {badge.label}
+                                    </span>
+                                  </div>
                                 </div>
 
                                 <div className="mt-2 flex flex-wrap gap-1.5">
-                                  {task.status === "open" && onMarkCompleted && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onMarkCompleted(task.id)}
-                                      className="rounded bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
-                                    >
-                                      {isChildCard ? "Geschafft!" : "Erledigt"}
-                                    </button>
-                                  )}
+                                  {task.status === "open" &&
+                                    !isSkippedToday &&
+                                    onMarkCompleted && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onMarkCompleted(task.id)}
+                                        className="rounded bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                                      >
+                                        {isChildCard ? "Geschafft!" : "Erledigt"}
+                                      </button>
+                                    )}
+
+                                  {task.cadence === "daily" &&
+                                    task.status === "open" &&
+                                    !isSkippedToday &&
+                                    onSkipToday && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onSkipToday(task.id)}
+                                        className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                                      >
+                                        Heute aussetzen
+                                      </button>
+                                    )}
+
+                                  {task.cadence === "daily" &&
+                                    isSkippedToday &&
+                                    onUnskipToday && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onUnskipToday(task.id)}
+                                        className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                                      >
+                                        Doch heute machen
+                                      </button>
+                                    )}
 
                                   {isParent &&
                                     task.status === "pending_approval" &&

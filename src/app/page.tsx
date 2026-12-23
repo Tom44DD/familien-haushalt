@@ -193,6 +193,7 @@ export default function HomePage() {
       (t) =>
         t.cadence === "daily" &&
         (t.assigneeId === childId || t.assigneeId === "any") &&
+        t.skippedDate !== todayKey &&
         !isApprovedTaskHiddenUntilNextCycle(t, now) &&
         !isTaskStreakPausedNow(
           t,
@@ -280,6 +281,10 @@ export default function HomePage() {
     });
 
     return [...filtered].sort((a, b) => {
+      const aSkipped = a.cadence === "daily" && a.skippedDate === todayKey;
+      const bSkipped = b.cadence === "daily" && b.skippedDate === todayKey;
+      if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
+
       const rankDiff = getTaskStatusRank(a.status) - getTaskStatusRank(b.status);
       if (rankDiff !== 0) return rankDiff;
 
@@ -450,6 +455,8 @@ export default function HomePage() {
         onApprove={actions.approveTask}
         onReopen={actions.reopenTask}
         onEditTask={(task) => setEditingTaskId(task.id)}
+        onSkipToday={actions.skipTaskToday}
+        onUnskipToday={actions.unskipTaskToday}
       />
 
       {openForAllTasks.length > 0 && (
@@ -463,6 +470,8 @@ export default function HomePage() {
           onApprove={actions.approveTask}
           onReopen={actions.reopenTask}
           onEditTask={(task) => setEditingTaskId(task.id)}
+          onSkipToday={actions.skipTaskToday}
+          onUnskipToday={actions.unskipTaskToday}
         />
       )}
 

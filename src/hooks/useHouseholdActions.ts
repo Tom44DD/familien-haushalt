@@ -53,6 +53,8 @@ import {
   applyMarkTaskCompleted,
   applyReopenTask,
   applySaveCustomTemplate,
+  applySkipTaskToday,
+  applyUnskipTaskToday,
   applyUpdateTask,
 } from "./actions/taskActions";
 
@@ -168,12 +170,14 @@ function collectDailyCompletedPayload(
     (t) =>
       t.cadence === "daily" &&
       (t.assigneeId === childId || t.assigneeId === "any") &&
+      t.skippedDate !== todayKey &&
       !isTaskStreakPausedNow(t, prevState as StateWithStreakPause, todayKey)
   );
   const nextDaily = nextState.tasks.filter(
     (t) =>
       t.cadence === "daily" &&
       (t.assigneeId === childId || t.assigneeId === "any") &&
+      t.skippedDate !== todayKey &&
       !isTaskStreakPausedNow(t, nextState as StateWithStreakPause, todayKey)
   );
 
@@ -511,6 +515,36 @@ export function useHouseholdActions({
         applyClaimStreakMilestoneBonus(prev, actor, goalId, milestoneDays, now)
       ),
     [actor, runParent]
+  );
+
+  const skipTaskToday = useCallback(
+    (taskId: string) => {
+      const now = new Date().toISOString();
+      const snapshot = latestStateRef.current;
+      const nextPreview = applySkipTaskToday(snapshot, actor, taskId, now);
+      const dailyPayload =
+        nextPreview !== snapshot
+          ? collectDailyCompletedPayload(snapshot, nextPreview, childMember)
+          : null;
+
+      void (async () => {
+        await commitState((prev) =>
+          applySkipTaskToday(prev, actor, taskId, now)
+        );
+        if (dailyPayload) {
+          await notifyPush(dailyPayload, accessToken);
+        }
+      })();
+    },
+    [accessToken, actor, childMember, commitState]
+  );
+
+  const unskipTaskToday = useCallback(
+    (taskId: string) => {
+      const now = new Date().toISOString();
+      void commitState((prev) => applyUnskipTaskToday(prev, actor, taskId, now));
+    },
+    [actor, commitState]
   );
 
   const markCompleted = useCallback(
@@ -958,6 +992,8 @@ export function useHouseholdActions({
     deleteStreakGoal,
     claimStreakGoalBonus,
     claimStreakMilestoneBonus,
+    skipTaskToday,
+    unskipTaskToday,
     markCompleted,
     approveTask,
     reopenTask,

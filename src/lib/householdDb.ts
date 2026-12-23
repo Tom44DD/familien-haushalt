@@ -262,7 +262,7 @@ export async function fetchHouseholdStateFromSupabase(
     supabase
       .from("chore_tasks")
       .select(
-        "id, title, description, cadence, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order, streak"
+        "id, title, description, cadence, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order, skipped_date, streak"
       )
       .order("sort_order", { ascending: true }),
     supabase
@@ -480,6 +480,7 @@ export async function saveHouseholdStateToSupabase(
     approved_by_id: t.approvedById ?? null,
     updated_at: t.updatedAt,
     sort_order: index,
+    skipped_date: t.skippedDate ?? null,
     ...(t.streak ? { streak: t.streak } : {}),
   }));
 

@@ -34,6 +34,7 @@ export type TaskRow = {
   description: string;
   cadence: Cadence;
   due_date?: string | null;
+  skipped_date?: string | null;
   assignee_id: string;
   reward_type: RewardType;
   screen_time_min: number;
@@ -283,6 +284,9 @@ export function mapRowsToHouseholdState(params: {
       cadence: t.cadence,
       ...(typeof t.due_date === "string" && t.due_date.trim()
         ? { dueDate: t.due_date.trim() }
+        : {}),
+      ...(typeof t.skipped_date === "string" && t.skipped_date.trim()
+        ? { skippedDate: t.skipped_date.trim() }
         : {}),
       assigneeId: t.assignee_id,
       rewardType: t.reward_type,

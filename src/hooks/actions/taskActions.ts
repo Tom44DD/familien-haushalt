@@ -77,6 +77,72 @@ function normalizeStreakConfig(
   };
 }
 
+export function applySkipTaskToday(
+  prev: HouseholdState,
+  actor: ActionActor,
+  taskId: string,
+  now: string
+): HouseholdState {
+  const target = prev.tasks.find((t) => t.id === taskId);
+  if (!target || target.cadence !== "daily" || target.status === "approved") {
+    return prev;
+  }
+
+  const today = getBerlinDateKeyFromIso(now);
+
+  return {
+    ...prev,
+    tasks: prev.tasks.map((t) =>
+      t.id === taskId
+        ? {
+            ...t,
+            skippedDate: today,
+            status: "open" as const,
+            completedById: undefined,
+            updatedAt: now,
+          }
+        : t
+    ),
+    activityLog: appendActivityLog(prev.activityLog, {
+      actorId: actor.id,
+      actorName: actor.name,
+      category: "task",
+      message: `Aufgabe „${target.title}“ für heute ausgesetzt.`,
+      timestamp: now,
+    }),
+  };
+}
+
+export function applyUnskipTaskToday(
+  prev: HouseholdState,
+  actor: ActionActor,
+  taskId: string,
+  now: string
+): HouseholdState {
+  const target = prev.tasks.find((t) => t.id === taskId);
+  if (!target) return prev;
+
+  return {
+    ...prev,
+    tasks: prev.tasks.map((t) =>
+      t.id === taskId
+        ? {
+            ...t,
+            skippedDate: undefined,
+            updatedAt: now,
+          }
+        : t
+    ),
+    activityLog: appendActivityLog(prev.activityLog, {
+      actorId: actor.id,
+      actorName: actor.name,
+      category: "task",
+      message: `Aufgabe „${target.title}“ für heute wieder aktiviert.`,
+      timestamp: now,
+    }),
+  };
+}
+
 export function applyMarkTaskCompleted(
   prev: HouseholdState,
   actor: ActionActor,
@@ -97,6 +163,7 @@ export function applyMarkTaskCompleted(
             ...t,
             status: "pending_approval",
             completedById: actor.id,
+            skippedDate: undefined,
             updatedAt: now,
           }
         : t
@@ -130,6 +197,7 @@ export function applyApproveTask(
 
   const today = getBerlinDateKeyFromIso(now);
   const yesterday = addDaysToDateKey(today, -1);
+  const skippedYesterday = target.skippedDate === yesterday;
 
   const hasStreakConfig = Boolean(target.streak?.enabled);
   const prevStreak = hasStreakConfig
@@ -140,7 +208,10 @@ export function applyApproveTask(
   if (prevStreak) {
     if (prevStreak.lastApprovedDate === today) {
       nextStreak = prevStreak;
-    } else if (prevStreak.lastApprovedDate === yesterday) {
+    } else if (
+      prevStreak.lastApprovedDate === yesterday ||
+      (skippedYesterday && prevStreak.count > 0)
+    ) {
       nextStreak = {
         ...prevStreak,
         count: prevStreak.count + 1,
@@ -161,6 +232,7 @@ export function applyApproveTask(
           ...t,
           status: "approved" as const,
           approvedById: actor.id,
+          skippedDate: undefined,
           updatedAt: now,
           ...(nextStreak ? { streak: nextStreak } : {}),
         }
