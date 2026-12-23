@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
@@ -40,6 +40,30 @@ function resolveTemplateArea(inputArea?: string): ChoreTemplate["area"] {
   if (!inputArea) return DEFAULT_TEMPLATE_AREA;
   const match = CHORE_TEMPLATES.find((t) => t.area === inputArea);
   return match ? match.area : (inputArea as ChoreTemplate["area"]);
+}
+
+function normalizeDueDateKey(dueDate?: string): string | null {
+  if (!dueDate) return null;
+  const trimmed = dueDate.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  if (match) return match[1];
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString().slice(0, 10);
+}
+
+function isDueOnceTodayOrOverdue(task: ChoreTask, todayKey: string): boolean {
+  if (task.cadence !== "once" || task.status === "approved") return false;
+  const dueKey = normalizeDueDateKey(task.dueDate);
+  if (!dueKey) return false;
+  return dueKey <= todayKey;
+}
+
+function isOverdueOnceTask(task: ChoreTask, todayKey: string): boolean {
+  if (task.cadence !== "once" || task.status !== "open") return false;
+  const dueKey = normalizeDueDateKey(task.dueDate);
+  if (!dueKey) return false;
+  return dueKey < todayKey;
 }
 
 function getTaskStatusRank(status: ChoreTask["status"] | string): number {
@@ -186,23 +210,38 @@ export default function HomePage() {
   const childId = childMember?.id ?? "mia";
   const isChildContext = isChildAccount || activeUser.id === childId;
 
-  const miaDailyTasks = useMemo(() => {
+  const { miaDailyTasks, miaSkippedTodayCount } = useMemo(() => {
     const todayKey = getBerlinTodayKey();
     const now = new Date();
-    return state.tasks.filter(
-      (t) =>
-        t.cadence === "daily" &&
-        (t.assigneeId === childId || t.assigneeId === "any") &&
-        t.skippedDate !== todayKey &&
-        !isApprovedTaskHiddenUntilNextCycle(t, now) &&
-        !isTaskStreakPausedNow(
+    let skippedCount = 0;
+
+    const tasks = state.tasks.filter((t) => {
+      const isForChild = t.assigneeId === childId || t.assigneeId === "any";
+      if (!isForChild) return false;
+      if (isApprovedTaskHiddenUntilNextCycle(t, now)) return false;
+      if (
+        isTaskStreakPausedNow(
           t,
           Boolean(stateWithPause.streakPaused),
           globalPausedUntil,
           streakGoalsWithPause,
           todayKey
         )
-    );
+      ) {
+        return false;
+      }
+
+      if (t.cadence === "daily") {
+        if (t.skippedDate === todayKey) {
+          skippedCount += 1;
+          return false;
+        }
+        return true;
+      }
+      return isDueOnceTodayOrOverdue(t, todayKey);
+    });
+
+    return { miaDailyTasks: tasks, miaSkippedTodayCount: skippedCount };
   }, [
     state.tasks,
     childId,
@@ -264,7 +303,12 @@ export default function HomePage() {
     const todayKey = getBerlinTodayKey();
     const now = new Date();
     const filtered = state.tasks.filter((t) => {
-      if (filterCadence !== "all" && t.cadence !== filterCadence) return false;
+      if (filterCadence !== "all") {
+        const matchesCadence = t.cadence === filterCadence;
+        const pinnedIntoDaily =
+          filterCadence === "daily" && isDueOnceTodayOrOverdue(t, todayKey);
+        if (!matchesCadence && !pinnedIntoDaily) return false;
+      }
       if (isApprovedTaskHiddenUntilNextCycle(t, now)) return false;
       if (
         isTaskStreakPausedNow(
@@ -288,6 +332,14 @@ export default function HomePage() {
       const rankDiff = getTaskStatusRank(a.status) - getTaskStatusRank(b.status);
       if (rankDiff !== 0) return rankDiff;
 
+      const aOverdue = isOverdueOnceTask(a, todayKey);
+      const bOverdue = isOverdueOnceTask(b, todayKey);
+      if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
+
+      const aPinned = isDueOnceTodayOrOverdue(a, todayKey);
+      const bPinned = isDueOnceTodayOrOverdue(b, todayKey);
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+
       const cadenceDiff = getCadenceRank(a.cadence) - getCadenceRank(b.cadence);
       if (cadenceDiff !== 0) return cadenceDiff;
 
@@ -310,6 +362,31 @@ export default function HomePage() {
     () => visibleTasks.filter((t) => isOpenForAllTask(t)),
     [visibleTasks]
   );
+
+  useEffect(() => {
+    if (!mounted) return;
+    const todayKey = getBerlinTodayKey();
+    const onceTasks = state.tasks
+      .filter((t) => t.cadence === "once")
+      .map((t) => ({
+        id: t.id,
+        title: t.title,
+        assigneeId: t.assigneeId,
+        status: t.status,
+        dueDate: t.dueDate,
+        dueKey: normalizeDueDateKey(t.dueDate),
+        isDuePinned: isDueOnceTodayOrOverdue(t, todayKey),
+        inVisible: visibleTasks.some((vt) => vt.id === t.id),
+        inOpenForAll: openForAllTasks.some((ot) => ot.id === t.id),
+      }));
+
+    console.log("[DEBUG ONCE]", {
+      todayKey,
+      filterCadence,
+      syncStatus,
+      onceTasks,
+    });
+  }, [mounted, state.tasks, visibleTasks, openForAllTasks, filterCadence, syncStatus]);
 
   function selectMember(memberId: string) {
     if (isChildAccount) return;
@@ -560,6 +637,7 @@ export default function HomePage() {
         open={showDailyCelebration}
         childName={childMember?.name ?? "Mia"}
         completedCount={miaDailyTasks.length}
+        skippedCount={miaSkippedTodayCount}
         onClose={closeDailyCelebration}
       />
 

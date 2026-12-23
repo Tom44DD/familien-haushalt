@@ -4,6 +4,7 @@ type DailyCompletionModalProps = {
   open: boolean;
   childName?: string;
   completedCount: number;
+  skippedCount?: number;
   onClose: () => void;
 };
 
@@ -11,9 +12,12 @@ export function DailyCompletionModal({
   open,
   childName = "Mia",
   completedCount,
+  skippedCount = 0,
   onClose,
 }: DailyCompletionModalProps) {
   if (!open) return null;
+
+  const taskWord = completedCount === 1 ? "Aufgabe" : "Aufgaben";
 
   return (
     <div
@@ -82,7 +86,11 @@ export function DailyCompletionModal({
             Glückwunsch, {childName}!
           </h3>
           <p className="text-sm text-slate-300">
-            Toll gemacht – alle {completedCount} täglichen Aufgaben für heute sind erledigt.
+            Toll gemacht – alle {completedCount} {taskWord} für heute sind erledigt
+            {skippedCount > 0
+              ? ` (${skippedCount} heute ausgesetzt)`
+              : ""}
+            .
           </p>
         </div>
 

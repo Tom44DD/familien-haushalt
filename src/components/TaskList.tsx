@@ -38,7 +38,7 @@ const CADENCE_META: Record<
   },
   daily: {
     label: "Heute dran",
-    hint: "muss heute fertig werden",
+    hint: "muss heute fertig werden (inkl. fälliger Extras)",
     badgeClass: "text-emerald-300",
   },
   weekly: {
@@ -329,6 +329,7 @@ export function TaskList({
   function renderTaskRow(task: ChoreTask) {
     const badge = STATUS_BADGE[task.status];
     const dueBadge = getDueBadge(task, todayKey);
+    const isPinnedDueOnce = isDueOnceTodayOrOverdue(task, todayKey);
     const isSkippedToday =
       task.cadence === "daily" && task.skippedDate === todayKey;
     const assignee = findMember(task.assigneeId);
@@ -351,7 +352,7 @@ export function TaskList({
     return (
       <li
         key={task.id}
-        className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center ${
+        className={`flex min-w-0 flex-col justify-between gap-3 overflow-hidden rounded-xl border p-3.5 sm:flex-row sm:items-center ${
           isSkippedToday
             ? "border-slate-800/80 bg-slate-950/40 opacity-65"
             : dueBadge?.isOverdue && task.status === "open"
@@ -359,36 +360,49 @@ export function TaskList({
               : "border-slate-800 bg-slate-950/70"
         }`}
       >
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-slate-100">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-start justify-between gap-2">
+            <span className="min-w-0 flex-1 break-words text-sm font-medium text-slate-100">
               {task.title}
             </span>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.className}`}
+              className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.className}`}
             >
               {badge.label}
             </span>
-            {isSkippedToday && (
-              <span className="rounded-full bg-slate-700/60 px-2 py-0.5 text-[11px] font-medium text-slate-300">
-                Heute ausgesetzt
-              </span>
-            )}
-            {dueBadge && (
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${dueBadge.className}`}
-              >
-                {dueBadge.label}
-              </span>
-            )}
-            {openForAll && task.status === "open" && !isSkippedToday && (
-              <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
-                Für alle
-              </span>
-            )}
           </div>
+
+          {(isPinnedDueOnce || isSkippedToday || dueBadge || openForAll) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isPinnedDueOnce && filterCadence !== "once" && (
+                <span className="whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  Heute eingeheftet
+                </span>
+              )}
+              {isSkippedToday && (
+                <span className="whitespace-nowrap rounded-full bg-slate-700/60 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                  Heute ausgesetzt
+                </span>
+              )}
+              {dueBadge && (
+                <span
+                  className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${dueBadge.className}`}
+                >
+                  {dueBadge.label}
+                </span>
+              )}
+              {openForAll && task.status === "open" && !isSkippedToday && (
+                <span className="whitespace-nowrap rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                  Für alle
+                </span>
+              )}
+            </div>
+          )}
+
           {task.description && (
-            <p className="text-xs text-slate-400">{task.description}</p>
+            <p className="break-words text-xs text-slate-400">
+              {task.description}
+            </p>
           )}
           <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
             <span className={cadenceMeta.badgeClass}>{cadenceMeta.label}</span>
@@ -411,7 +425,7 @@ export function TaskList({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           {task.status === "open" && !isSkippedToday && (
             <button
               type="button"

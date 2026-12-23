@@ -30,7 +30,7 @@ const CADENCE_META: Record<
   daily: {
     adultLabel: "Täglich",
     childLabel: "Heute dran",
-    childHint: "muss heute fertig werden",
+    childHint: "muss heute fertig werden (inkl. fälliger Extras)",
     badgeClass: "text-emerald-300",
   },
   weekly: {
@@ -77,6 +77,65 @@ function getTodayIsoDate(): string {
   }).format(new Date());
 }
 
+function normalizeDueDateKey(dueDate?: string): string | null {
+  if (!dueDate) return null;
+  const trimmed = dueDate.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  if (match) return match[1];
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString().slice(0, 10);
+}
+
+function isDueOnceTodayOrOverdue(task: ChoreTask, todayKey: string): boolean {
+  if (task.cadence !== "once" || task.status === "approved") return false;
+  const dueKey = normalizeDueDateKey(task.dueDate);
+  if (!dueKey) return false;
+  return dueKey <= todayKey;
+}
+
+function getDueBadge(
+  task: ChoreTask,
+  todayKey: string
+): { label: string; className: string; isOverdue: boolean } | null {
+  if (task.cadence !== "once") return null;
+  const key = normalizeDueDateKey(task.dueDate);
+  if (!key) return null;
+
+  const [y, m, d] = key.split("-");
+  const formatted = `${d}.${m}.${y}`;
+
+  if (task.status === "approved") {
+    return {
+      label: `Deadline: ${formatted}`,
+      className: "bg-slate-800/80 text-slate-400",
+      isOverdue: false,
+    };
+  }
+
+  if (key < todayKey) {
+    return {
+      label: `Überfällig (${formatted})`,
+      className: "bg-rose-500/20 text-rose-300 border border-rose-500/30",
+      isOverdue: true,
+    };
+  }
+
+  if (key === todayKey) {
+    return {
+      label: "Heute fällig",
+      className: "bg-amber-500/20 text-amber-300 border border-amber-500/30",
+      isOverdue: false,
+    };
+  }
+
+  return {
+    label: `Bis ${formatted}`,
+    className: "bg-violet-500/15 text-violet-300",
+    isOverdue: false,
+  };
+}
+
 function getStatusPriority(status: ChoreTask["status"]): number {
   if (status === "open") return 0;
   if (status === "pending_approval") return 1;
@@ -120,6 +179,10 @@ export function MemberCards({
             const bSkipped = b.cadence === "daily" && b.skippedDate === todayKey;
             if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
 
+            const aDue = isDueOnceTodayOrOverdue(a, todayKey);
+            const bDue = isDueOnceTodayOrOverdue(b, todayKey);
+            if (aDue !== bDue) return aDue ? -1 : 1;
+
             const rankDiff =
               getStatusPriority(a.status) - getStatusPriority(b.status);
             if (rankDiff !== 0) return rankDiff;
@@ -133,12 +196,29 @@ export function MemberCards({
 
         const groupedMemberTasks = CADENCE_ORDER.map((cadence) => {
           const meta = CADENCE_META[cadence];
+          let items: ChoreTask[];
+
+          if (cadence === "daily") {
+            const dueOnceItems = memberTasks.filter((t) =>
+              isDueOnceTodayOrOverdue(t, todayKey)
+            );
+            const dailyItems = memberTasks.filter((t) => t.cadence === "daily");
+            items = [...dueOnceItems, ...dailyItems];
+          } else if (cadence === "once") {
+            items = memberTasks.filter(
+              (t) =>
+                t.cadence === "once" && !isDueOnceTodayOrOverdue(t, todayKey)
+            );
+          } else {
+            items = memberTasks.filter((t) => t.cadence === cadence);
+          }
+
           return {
             cadence,
             label: isChildCard ? meta.childLabel : meta.adultLabel,
             hint: isChildCard ? meta.childHint : undefined,
             labelClass: isChildCard ? meta.badgeClass : "text-slate-400",
-            items: memberTasks.filter((t) => t.cadence === cadence),
+            items,
           };
         }).filter((group) => group.items.length > 0);
 
@@ -147,18 +227,18 @@ export function MemberCards({
         return (
           <div
             key={m.id}
-            className={`flex flex-col justify-between rounded-xl border p-4 ${
+            className={`flex min-w-0 flex-col justify-between overflow-hidden rounded-xl border p-4 ${
               isActiveCard
                 ? "border-emerald-500/40 bg-slate-900/90"
                 : "border-slate-800 bg-slate-900/70"
             }`}
           >
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-100">
+                <span className="min-w-0 truncate font-semibold text-slate-100">
                   {m.avatar} {m.name}
                 </span>
-                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+                <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
                   {m.role === "parent" ? "Eltern" : "Kind"}
                 </span>
               </div>
@@ -219,6 +299,11 @@ export function MemberCards({
                         <ul className="space-y-2">
                           {group.items.map((task) => {
                             const badge = STATUS_LABEL[task.status];
+                            const dueBadge = getDueBadge(task, todayKey);
+                            const isPinnedDueOnce = isDueOnceTodayOrOverdue(
+                              task,
+                              todayKey
+                            );
                             const isSkippedToday =
                               task.cadence === "daily" &&
                               task.skippedDate === todayKey;
@@ -226,28 +311,49 @@ export function MemberCards({
                             return (
                               <li
                                 key={task.id}
-                                className={`rounded-lg border p-2.5 ${
+                                className={`min-w-0 overflow-hidden rounded-lg border p-2.5 ${
                                   isSkippedToday
                                     ? "border-slate-800/70 bg-slate-950/40 opacity-65"
-                                    : "border-slate-800/90 bg-slate-950/70"
+                                    : dueBadge?.isOverdue && task.status === "open"
+                                      ? "border-rose-500/40 bg-rose-950/20"
+                                      : "border-slate-800/90 bg-slate-950/70"
                                 }`}
                               >
-                                <div className="flex items-start justify-between gap-2">
-                                  <span className="text-xs font-medium text-slate-100">
-                                    {task.title}
-                                  </span>
-                                  <div className="flex shrink-0 items-center gap-1">
-                                    {isSkippedToday && (
-                                      <span className="rounded-full bg-slate-700/60 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
-                                        Ausgesetzt
-                                      </span>
-                                    )}
+                                <div className="flex flex-col gap-1.5">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <span className="min-w-0 flex-1 break-words text-xs font-medium text-slate-100">
+                                      {task.title}
+                                    </span>
                                     <span
-                                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
+                                      className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
                                     >
                                       {badge.label}
                                     </span>
                                   </div>
+
+                                  {(isPinnedDueOnce ||
+                                    isSkippedToday ||
+                                    dueBadge) && (
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {isPinnedDueOnce && (
+                                        <span className="whitespace-nowrap rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                                          Heute eingeheftet
+                                        </span>
+                                      )}
+                                      {isSkippedToday && (
+                                        <span className="whitespace-nowrap rounded-full bg-slate-700/60 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                          Ausgesetzt
+                                        </span>
+                                      )}
+                                      {dueBadge && (
+                                        <span
+                                          className={`whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium ${dueBadge.className}`}
+                                        >
+                                          {dueBadge.label}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
 
                                 <div className="mt-2 flex flex-wrap gap-1.5">

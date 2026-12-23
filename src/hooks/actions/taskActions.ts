@@ -39,7 +39,9 @@ function normalizeDueDate(
 ): string | undefined {
   if (cadence !== "once") return undefined;
   const trimmed = dueDate?.trim();
-  return trimmed ? trimmed : undefined;
+  if (!trimmed) return undefined;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return match ? match[1] : undefined;
 }
 
 function getBerlinDateKeyFromIso(nowIso: string): string {
