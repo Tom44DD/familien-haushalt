@@ -369,7 +369,8 @@ export function MemberCards({
                                       </button>
                                     )}
 
-                                  {task.cadence === "daily" &&
+                                  {isParent &&
+                                    task.cadence === "daily" &&
                                     task.status === "open" &&
                                     !isSkippedToday &&
                                     onSkipToday && (
@@ -382,7 +383,8 @@ export function MemberCards({
                                       </button>
                                     )}
 
-                                  {task.cadence === "daily" &&
+                                  {isParent &&
+                                    task.cadence === "daily" &&
                                     isSkippedToday &&
                                     onUnskipToday && (
                                       <button

@@ -436,7 +436,8 @@ export function TaskList({
             </button>
           )}
 
-          {task.cadence === "daily" &&
+          {isParent &&
+            task.cadence === "daily" &&
             task.status === "open" &&
             !isSkippedToday &&
             onSkipToday && (
@@ -449,15 +450,18 @@ export function TaskList({
               </button>
             )}
 
-          {task.cadence === "daily" && isSkippedToday && onUnskipToday && (
-            <button
-              type="button"
-              onClick={() => onUnskipToday(task.id)}
-              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
-            >
-              Doch heute machen
-            </button>
-          )}
+          {isParent &&
+            task.cadence === "daily" &&
+            isSkippedToday &&
+            onUnskipToday && (
+              <button
+                type="button"
+                onClick={() => onUnskipToday(task.id)}
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+              >
+                Doch heute machen
+              </button>
+            )}
 
           {isParent && task.status === "pending_approval" && (
             <button

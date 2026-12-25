@@ -363,31 +363,6 @@ export default function HomePage() {
     [visibleTasks]
   );
 
-  useEffect(() => {
-    if (!mounted) return;
-    const todayKey = getBerlinTodayKey();
-    const onceTasks = state.tasks
-      .filter((t) => t.cadence === "once")
-      .map((t) => ({
-        id: t.id,
-        title: t.title,
-        assigneeId: t.assigneeId,
-        status: t.status,
-        dueDate: t.dueDate,
-        dueKey: normalizeDueDateKey(t.dueDate),
-        isDuePinned: isDueOnceTodayOrOverdue(t, todayKey),
-        inVisible: visibleTasks.some((vt) => vt.id === t.id),
-        inOpenForAll: openForAllTasks.some((ot) => ot.id === t.id),
-      }));
-
-    console.log("[DEBUG ONCE]", {
-      todayKey,
-      filterCadence,
-      syncStatus,
-      onceTasks,
-    });
-  }, [mounted, state.tasks, visibleTasks, openForAllTasks, filterCadence, syncStatus]);
-
   function selectMember(memberId: string) {
     if (isChildAccount) return;
     const target = members.find((m) => m.id === memberId);
@@ -532,8 +507,8 @@ export default function HomePage() {
         onApprove={actions.approveTask}
         onReopen={actions.reopenTask}
         onEditTask={(task) => setEditingTaskId(task.id)}
-        onSkipToday={actions.skipTaskToday}
-        onUnskipToday={actions.unskipTaskToday}
+        onSkipToday={isParent ? actions.skipTaskToday : undefined}
+        onUnskipToday={isParent ? actions.unskipTaskToday : undefined}
       />
 
       {openForAllTasks.length > 0 && (
@@ -547,8 +522,8 @@ export default function HomePage() {
           onApprove={actions.approveTask}
           onReopen={actions.reopenTask}
           onEditTask={(task) => setEditingTaskId(task.id)}
-          onSkipToday={actions.skipTaskToday}
-          onUnskipToday={actions.unskipTaskToday}
+          onSkipToday={isParent ? actions.skipTaskToday : undefined}
+          onUnskipToday={isParent ? actions.unskipTaskToday : undefined}
         />
       )}
 
