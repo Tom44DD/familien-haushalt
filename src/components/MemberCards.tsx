@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 interface MemberCardsProps {
@@ -8,6 +8,7 @@ interface MemberCardsProps {
   tasks?: ChoreTask[];
   activeUserId?: string;
   isParent?: boolean;
+  showCompletedOnce?: boolean;
   onMarkCompleted?: (taskId: string) => void;
   onApprove?: (taskId: string) => void;
   onReopen?: (taskId: string) => void;
@@ -87,6 +88,10 @@ function normalizeDueDateKey(dueDate?: string): string | null {
   return parsed.toISOString().slice(0, 10);
 }
 
+function isCompletedOneTimeTask(task: ChoreTask): boolean {
+  return task.cadence === "once" && task.status === "approved";
+}
+
 function isDueOnceTodayOrOverdue(task: ChoreTask, todayKey: string): boolean {
   if (task.cadence !== "once" || task.status === "approved") return false;
   const dueKey = normalizeDueDateKey(task.dueDate);
@@ -159,6 +164,7 @@ export function MemberCards({
   tasks = [],
   activeUserId,
   isParent = false,
+  showCompletedOnce = false,
   onMarkCompleted,
   onApprove,
   onReopen,
@@ -167,13 +173,24 @@ export function MemberCards({
   onUnskipToday,
 }: MemberCardsProps) {
   const todayKey = useMemo(() => getTodayIsoDate(), []);
+  const [revealDoneOnceByMember, setRevealDoneOnceByMember] = useState<
+    Record<string, boolean>
+  >({});
 
   return (
     <section className="grid gap-4 sm:grid-cols-3">
       {members.map((m) => {
         const isChildCard = m.role === "child";
-        const memberTasks = tasks
-          .filter((t) => t.assigneeId === m.id)
+        const includeDoneOnce =
+          showCompletedOnce || Boolean(revealDoneOnceByMember[m.id]);
+
+        const rawMemberTasks = tasks.filter((t) => t.assigneeId === m.id);
+        const completedOnceCount = rawMemberTasks.filter(
+          isCompletedOneTimeTask
+        ).length;
+
+        const memberTasks = rawMemberTasks
+          .filter((t) => includeDoneOnce || !isCompletedOneTimeTask(t))
           .sort((a, b) => {
             const aSkipped = a.cadence === "daily" && a.skippedDate === todayKey;
             const bSkipped = b.cadence === "daily" && b.skippedDate === todayKey;
@@ -261,12 +278,28 @@ export function MemberCards({
               )}
 
               <div className="mt-4 border-t border-slate-800/80 pt-3">
-                <div className="mb-2 flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-slate-300">
                     {isChildCard
                       ? `Deine Aufgaben (${memberTasks.length})`
                       : `Aufgaben (${memberTasks.length})`}
                   </span>
+                  {isParent && completedOnceCount > 0 && !showCompletedOnce && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRevealDoneOnceByMember((prev) => ({
+                          ...prev,
+                          [m.id]: !prev[m.id],
+                        }))
+                      }
+                      className="rounded border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                    >
+                      {includeDoneOnce
+                        ? "Erledigte ausblenden"
+                        : `Erledigte Extras (${completedOnceCount})`}
+                    </button>
+                  )}
                 </div>
 
                 {memberTasks.length === 0 ? (
@@ -314,7 +347,8 @@ export function MemberCards({
                                 className={`min-w-0 overflow-hidden rounded-lg border p-2.5 ${
                                   isSkippedToday
                                     ? "border-slate-800/70 bg-slate-950/40 opacity-65"
-                                    : dueBadge?.isOverdue && task.status === "open"
+                                    : dueBadge?.isOverdue &&
+                                        task.status === "open"
                                       ? "border-rose-500/40 bg-rose-950/20"
                                       : "border-slate-800/90 bg-slate-950/70"
                                 }`}
