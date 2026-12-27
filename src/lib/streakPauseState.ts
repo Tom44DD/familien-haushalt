@@ -2,6 +2,7 @@ import type { ChoreTask, StreakGoal } from "@/types/household";
 import { isPauseActive } from "@/lib/streakPause";
 
 export type TaskWithPause = ChoreTask & {
+  skippedDates?: string[];
   streak?: ChoreTask["streak"] & { pausedUntil?: string };
 };
 

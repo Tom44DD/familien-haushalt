@@ -35,6 +35,7 @@ export type TaskRow = {
   cadence: Cadence;
   due_date?: string | null;
   skipped_date?: string | null;
+  skipped_dates?: string[] | null;
   assignee_id: string;
   reward_type: RewardType;
   screen_time_min: number;
@@ -277,6 +278,15 @@ export function mapRowsToHouseholdState(params: {
         ? t.updated_at
         : fallbackIso;
 
+    const skippedDate =
+      typeof t.skipped_date === "string" && t.skipped_date.trim()
+        ? t.skipped_date.trim()
+        : undefined;
+    const skippedDates = normalizeStringArray(t.skipped_dates);
+    if (skippedDate && !skippedDates.includes(skippedDate)) {
+      skippedDates.push(skippedDate);
+    }
+
     return {
       id: t.id,
       title: t.title,
@@ -285,9 +295,8 @@ export function mapRowsToHouseholdState(params: {
       ...(typeof t.due_date === "string" && t.due_date.trim()
         ? { dueDate: t.due_date.trim() }
         : {}),
-      ...(typeof t.skipped_date === "string" && t.skipped_date.trim()
-        ? { skippedDate: t.skipped_date.trim() }
-        : {}),
+      ...(skippedDate ? { skippedDate } : {}),
+      ...(skippedDates.length > 0 ? { skippedDates } : {}),
       assigneeId: t.assignee_id,
       rewardType: t.reward_type,
       screenTimeMin: Number(t.screen_time_min) || 0,
@@ -297,7 +306,7 @@ export function mapRowsToHouseholdState(params: {
       approvedById: t.approved_by_id ?? undefined,
       updatedAt,
       ...(normalizedStreak ? { streak: normalizedStreak } : {}),
-    };
+    } as ChoreTask;
   });
 
   const redemptions: RewardRedemption[] = redemptionRows.map((r) => ({

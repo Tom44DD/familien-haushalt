@@ -35,6 +35,14 @@ export interface LinkedMemberSession {
   role: "parent" | "child";
 }
 
+type TaskRowWithSkippedDates = TaskRow & {
+  skipped_dates?: string[] | null;
+};
+
+type TaskWithSkippedDates = HouseholdState["tasks"][number] & {
+  skippedDates?: string[];
+};
+
 type StreakGoalWithPause = StreakGoal & {
   currentCount?: number;
   streakDays?: number;
@@ -262,7 +270,7 @@ export async function fetchHouseholdStateFromSupabase(
     supabase
       .from("chore_tasks")
       .select(
-        "id, title, description, cadence, due_date, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order, skipped_date, streak"
+        "id, title, description, cadence, due_date, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order, skipped_date, skipped_dates, streak"
       )
       .order("sort_order", { ascending: true }),
     supabase
@@ -279,7 +287,7 @@ export async function fetchHouseholdStateFromSupabase(
   if (redemptionsRes.error) throw redemptionsRes.error;
 
   const memberRows = (membersRes.data ?? []) as MemberRow[];
-  const taskRows = (tasksRes.data ?? []) as TaskRow[];
+  const taskRows = (tasksRes.data ?? []) as TaskRowWithSkippedDates[];
   const redemptionRows = (redemptionsRes.data ?? []) as RedemptionRow[];
 
   if (
@@ -385,20 +393,46 @@ export async function fetchHouseholdStateFromSupabase(
     pauseMeta,
   });
 
+  // Fallback-Merge für skippedDates aus chore_tasks.skipped_dates / skipped_date
+  const skippedDatesById = new Map<string, string[]>();
+  for (const row of taskRows) {
+    const list = normalizeStringArray(row.skipped_dates);
+    if (row.skipped_date && !list.includes(row.skipped_date)) {
+      list.push(row.skipped_date);
+    }
+    if (list.length > 0) {
+      skippedDatesById.set(row.id, list);
+    }
+  }
+
+  const hydratedTasks = mappedState.tasks.map((task) => {
+    const skippedDates = skippedDatesById.get(task.id);
+    if (!skippedDates) return task;
+    return {
+      ...task,
+      skippedDates,
+    } as HouseholdState["tasks"][number];
+  });
+
+  const hydratedState: HouseholdState = {
+    ...mappedState,
+    tasks: hydratedTasks,
+  };
+
   if (resolvedSession?.role === "child") {
     return {
-      ...mappedState,
-      members: mappedState.members.filter(
+      ...hydratedState,
+      members: hydratedState.members.filter(
         (m) => m.id === resolvedSession.memberId
       ),
-      redemptions: mappedState.redemptions.filter(
+      redemptions: hydratedState.redemptions.filter(
         (r) => r.memberId === resolvedSession.memberId
       ),
       activityLog: [],
     };
   }
 
-  return mappedState;
+  return hydratedState;
 }
 
 async function syncTableRows<TRow extends { id: string }>(
@@ -466,24 +500,33 @@ export async function saveHouseholdStateToSupabase(
       )
     : state.tasks;
 
-  const taskRows: TaskRow[] = scopedTasks.map((t, index) => ({
-    id: t.id,
-    title: t.title,
-    description: t.description,
-    cadence: t.cadence,
-    due_date: t.dueDate ?? null,
-    assignee_id: t.assigneeId,
-    reward_type: t.rewardType,
-    screen_time_min: t.screenTimeMin,
-    money_eur: t.moneyEur,
-    status: t.status,
-    completed_by_id: t.completedById ?? null,
-    approved_by_id: t.approvedById ?? null,
-    updated_at: t.updatedAt,
-    sort_order: index,
-    skipped_date: t.skippedDate ?? null,
-    ...(t.streak ? { streak: t.streak } : {}),
-  }));
+  const taskRows: TaskRowWithSkippedDates[] = scopedTasks.map((t, index) => {
+    const taskWithSkipped = t as TaskWithSkippedDates;
+    const skippedDates = normalizeStringArray(taskWithSkipped.skippedDates);
+    if (t.skippedDate && !skippedDates.includes(t.skippedDate)) {
+      skippedDates.push(t.skippedDate);
+    }
+
+    return {
+      id: t.id,
+      title: t.title,
+      description: t.description,
+      cadence: t.cadence,
+      due_date: t.dueDate ?? null,
+      assignee_id: t.assigneeId,
+      reward_type: t.rewardType,
+      screen_time_min: t.screenTimeMin,
+      money_eur: t.moneyEur,
+      status: t.status,
+      completed_by_id: t.completedById ?? null,
+      approved_by_id: t.approvedById ?? null,
+      updated_at: t.updatedAt,
+      sort_order: index,
+      skipped_date: t.skippedDate ?? null,
+      skipped_dates: skippedDates,
+      ...(t.streak ? { streak: t.streak } : {}),
+    };
+  });
 
   const scopedRedemptions = isChildSession
     ? state.redemptions.filter((r) => r.memberId === resolvedSession.memberId)

@@ -20,6 +20,10 @@ type StateWithPause = HouseholdState & {
   streakScheduleMode?: StreakScheduleMode;
 };
 
+type TaskWithSkipHistory = HouseholdState["tasks"][number] & {
+  skippedDates?: string[];
+};
+
 type CommitStateFn = (
   updater: (prev: HouseholdState) => HouseholdState
 ) => void | Promise<void>;
@@ -99,10 +103,14 @@ export function useStreakAutoReset({
       expiredGoalIds.join(","),
       expiredTaskIds.join(","),
       scheduleMode,
-      ...state.tasks.map(
-        (t) =>
-          `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}:${t.streak?.count ?? 0}:${t.streak?.paused ? 1 : 0}:${(t as TaskWithPause).streak?.pausedUntil ?? ""}:${t.streak?.scheduleMode ?? ""}`
-      ),
+      ...state.tasks.map((t) => {
+        const taskWithSkip = t as TaskWithSkipHistory;
+        const skipSig = [
+          t.skippedDate ?? "",
+          ...(taskWithSkip.skippedDates ?? []),
+        ].join(",");
+        return `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}:${skipSig}:${t.streak?.count ?? 0}:${t.streak?.paused ? 1 : 0}:${(t as TaskWithPause).streak?.pausedUntil ?? ""}:${t.streak?.scheduleMode ?? ""}`;
+      }),
     ].join("|");
 
     if (signatureRef.current === signature) return;

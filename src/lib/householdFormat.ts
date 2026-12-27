@@ -25,6 +25,10 @@ type StreakGoalSanitized = StreakGoal & {
   pausedUntil?: string;
 };
 
+type TaskWithSkipMeta = ChoreTask & {
+  skippedDates?: string[];
+};
+
 export function formatReward(task: ChoreTask): string {
   const parts: string[] = [];
   if (task.rewardType === "screen_time_min" || task.rewardType === "both") {
@@ -90,6 +94,19 @@ function sanitizeDateKey(value: unknown): string | undefined {
   if (!trimmed) return undefined;
   const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
   return match ? match[1] : undefined;
+}
+
+function sanitizeDateKeyArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of raw) {
+    const key = sanitizeDateKey(entry);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(key);
+  }
+  return result.slice(-60);
 }
 
 function sanitizeScheduleMode(value: unknown): StreakScheduleMode | undefined {
@@ -202,6 +219,30 @@ function sanitizeStreakGoals(raw: unknown): StreakGoal[] {
       };
     })
     .filter((g): g is StreakGoalSanitized => g !== null);
+}
+
+function sanitizeTasks(raw: unknown): ChoreTask[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
+    .map((t) => {
+      const candidate = t as unknown as TaskWithSkipMeta & Record<string, unknown>;
+      const skippedDate = sanitizeDateKey(
+        candidate.skippedDate ?? candidate.skipped_date
+      );
+      const skippedDates = sanitizeDateKeyArray(
+        candidate.skippedDates ?? candidate.skipped_dates
+      );
+      if (skippedDate && !skippedDates.includes(skippedDate)) {
+        skippedDates.push(skippedDate);
+      }
+
+      return {
+        ...(candidate as ChoreTask),
+        ...(skippedDate ? { skippedDate } : {}),
+        ...(skippedDates.length > 0 ? { skippedDates } : {}),
+      } as TaskWithSkipMeta;
+    });
 }
 
 function sanitizeCustomTemplates(
@@ -347,6 +388,7 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
     return null;
   }
 
+  const tasks = sanitizeTasks(candidate.tasks);
   const wishGoals = sanitizeWishGoals(candidate.wishGoals, candidate.wishGoal);
   const streakGoals = sanitizeStreakGoals(
     candidate.streakGoals ?? candidate.streak_goals
@@ -391,7 +433,7 @@ export function sanitizeHouseholdState(raw: unknown): HouseholdState | null {
         ? { ...m, name: "Mia" }
         : m
     ),
-    tasks: candidate.tasks,
+    tasks,
     redemptions: Array.isArray(candidate.redemptions) ? candidate.redemptions : [],
     activityLog: Array.isArray(candidate.activityLog) ? candidate.activityLog : [],
     customTemplates: sanitizeCustomTemplates(candidate.customTemplates, deletedSet),

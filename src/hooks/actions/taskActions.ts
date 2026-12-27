@@ -33,6 +33,11 @@ type StateWithPause = HouseholdState & {
   streakScheduleMode?: StreakScheduleMode;
 };
 
+type TaskWithSkipHistory = ChoreTask & {
+  skippedDates?: string[];
+  streak?: StreakConfigWithPause;
+};
+
 function normalizeDueDate(
   cadence: Cadence,
   dueDate: string | undefined
@@ -79,18 +84,89 @@ function normalizeStreakConfig(
   };
 }
 
+function enumerateDateKeysInclusive(startKey: string, endKey: string): string[] {
+  if (startKey >= endKey) return [];
+  const keys: string[] = [];
+  let cursor = addDaysToDateKey(startKey, 1);
+  let guard = 0;
+  while (cursor < endKey && guard < 366) {
+    keys.push(cursor);
+    cursor = addDaysToDateKey(cursor, 1);
+    guard += 1;
+  }
+  return keys;
+}
+
+function isNonWorkingDayForSchedule(
+  dateKey: string,
+  scheduleMode: StreakScheduleMode | undefined
+): boolean {
+  if (scheduleMode !== "weekdays") return false;
+  const parsed = new Date(`${dateKey}T12:00:00Z`);
+  if (!Number.isFinite(parsed.getTime())) return false;
+  const day = parsed.getUTCDay();
+  return day === 0 || day === 6;
+}
+
+function hasGapOnlyPausedOrSkippedDays(params: {
+  lastApprovedDate?: string;
+  today: string;
+  task: TaskWithSkipHistory;
+  state: StateWithPause;
+}): boolean {
+  const { lastApprovedDate, today, task, state } = params;
+  if (!lastApprovedDate || lastApprovedDate >= today) return false;
+
+  const gapDates = enumerateDateKeysInclusive(lastApprovedDate, today);
+  if (gapDates.length === 0) return true;
+
+  const taskStreak = task.streak;
+  const effectiveScheduleMode =
+    taskStreak?.scheduleMode ?? state.streakScheduleMode ?? "daily";
+  const skipSet = new Set<string>(
+    Array.isArray(task.skippedDates) ? task.skippedDates : []
+  );
+  if (task.skippedDate) {
+    skipSet.add(task.skippedDate);
+  }
+
+  return gapDates.every((dateKey) => {
+    if (isNonWorkingDayForSchedule(dateKey, effectiveScheduleMode)) {
+      return true;
+    }
+    if (skipSet.has(dateKey)) {
+      return true;
+    }
+    if (isPauseActive(state.streakPaused, state.streakPausedUntil, dateKey)) {
+      return true;
+    }
+    if (
+      taskStreak?.enabled &&
+      isPauseActive(taskStreak.paused, taskStreak.pausedUntil, dateKey)
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
 export function applySkipTaskToday(
   prev: HouseholdState,
   actor: ActionActor,
   taskId: string,
   now: string
 ): HouseholdState {
-  const target = prev.tasks.find((t) => t.id === taskId);
+  const target = prev.tasks.find((t) => t.id === taskId) as
+    | TaskWithSkipHistory
+    | undefined;
   if (!target || target.cadence !== "daily" || target.status === "approved") {
     return prev;
   }
 
   const today = getBerlinDateKeyFromIso(now);
+  const nextSkippedDates = Array.from(
+    new Set([...(target.skippedDates ?? []), today])
+  ).slice(-60);
 
   return {
     ...prev,
@@ -99,6 +175,7 @@ export function applySkipTaskToday(
         ? {
             ...t,
             skippedDate: today,
+            skippedDates: nextSkippedDates,
             status: "open" as const,
             completedById: undefined,
             updatedAt: now,
@@ -112,7 +189,7 @@ export function applySkipTaskToday(
       message: `Aufgabe „${target.title}“ für heute ausgesetzt.`,
       timestamp: now,
     }),
-  };
+  } as HouseholdState;
 }
 
 export function applyUnskipTaskToday(
@@ -121,8 +198,13 @@ export function applyUnskipTaskToday(
   taskId: string,
   now: string
 ): HouseholdState {
-  const target = prev.tasks.find((t) => t.id === taskId);
+  const target = prev.tasks.find((t) => t.id === taskId) as
+    | TaskWithSkipHistory
+    | undefined;
   if (!target) return prev;
+
+  const today = getBerlinDateKeyFromIso(now);
+  const nextSkippedDates = (target.skippedDates ?? []).filter((d) => d !== today);
 
   return {
     ...prev,
@@ -131,6 +213,7 @@ export function applyUnskipTaskToday(
         ? {
             ...t,
             skippedDate: undefined,
+            skippedDates: nextSkippedDates,
             updatedAt: now,
           }
         : t
@@ -142,7 +225,7 @@ export function applyUnskipTaskToday(
       message: `Aufgabe „${target.title}“ für heute wieder aktiviert.`,
       timestamp: now,
     }),
-  };
+  } as HouseholdState;
 }
 
 export function applyMarkTaskCompleted(
@@ -186,7 +269,9 @@ export function applyApproveTask(
   taskId: string,
   now: string
 ): HouseholdState {
-  const target = prev.tasks.find((t) => t.id === taskId);
+  const target = prev.tasks.find((t) => t.id === taskId) as
+    | TaskWithSkipHistory
+    | undefined;
   if (!target || target.status === "approved") return prev;
 
   const beneficiaryId =
@@ -197,9 +282,9 @@ export function applyApproveTask(
   const beneficiary = prev.members.find((m) => m.id === beneficiaryId);
   const isChildBeneficiary = beneficiary?.role === "child";
 
+  const stateWithPause = prev as StateWithPause;
   const today = getBerlinDateKeyFromIso(now);
   const yesterday = addDaysToDateKey(today, -1);
-  const skippedYesterday = target.skippedDate === yesterday;
 
   const hasStreakConfig = Boolean(target.streak?.enabled);
   const prevStreak = hasStreakConfig
@@ -208,12 +293,20 @@ export function applyApproveTask(
 
   let nextStreak = prevStreak;
   if (prevStreak) {
-    if (prevStreak.lastApprovedDate === today) {
-      nextStreak = prevStreak;
-    } else if (
+    const isSameDay = prevStreak.lastApprovedDate === today;
+    const isConsecutive =
       prevStreak.lastApprovedDate === yesterday ||
-      (skippedYesterday && prevStreak.count > 0)
-    ) {
+      (prevStreak.count > 0 &&
+        hasGapOnlyPausedOrSkippedDays({
+          lastApprovedDate: prevStreak.lastApprovedDate,
+          today,
+          task: target,
+          state: stateWithPause,
+        }));
+
+    if (isSameDay) {
+      nextStreak = prevStreak;
+    } else if (isConsecutive) {
       nextStreak = {
         ...prevStreak,
         count: prevStreak.count + 1,

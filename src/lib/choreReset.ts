@@ -8,11 +8,16 @@ export interface StreakResetOptions {
   globalScheduleMode?: StreakScheduleMode;
 }
 
+type TaskWithSkipMeta = ChoreTask & {
+  skippedDates?: string[];
+};
+
 function getBerlinDateParts(isoOrDate: string | Date): {
   year: number;
   month: number;
   day: number;
   weekdayMon0: number;
+  dateKey: string;
 } {
   const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
   const formatter = new Intl.DateTimeFormat("en-CA", {
@@ -39,11 +44,14 @@ function getBerlinDateParts(isoOrDate: string | Date): {
     Sun: 6,
   };
 
+  const pad = (n: number) => String(n).padStart(2, "0");
+
   return {
     year,
     month,
     day,
     weekdayMon0: weekdayMap[weekdayShort] ?? 0,
+    dateKey: `${year}-${pad(month)}-${pad(day)}`,
   };
 }
 
@@ -55,6 +63,33 @@ function getPeriodKey(
   const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
   if (!Number.isFinite(date.getTime())) return null;
   return getCadencePeriodKey(cadence, date);
+}
+
+function wasSkippedInPreviousPeriod(
+  task: TaskWithSkipMeta,
+  referenceTime: string,
+  now: Date
+): boolean {
+  if (task.cadence !== "daily") return false;
+
+  const refDate = new Date(referenceTime);
+  if (!Number.isFinite(refDate.getTime())) return false;
+
+  const refKey = getBerlinDateParts(refDate).dateKey;
+  const nowKey = getBerlinDateParts(now).dateKey;
+  const skipSet = new Set<string>(
+    Array.isArray(task.skippedDates) ? task.skippedDates : []
+  );
+  if (task.skippedDate) {
+    skipSet.add(task.skippedDate);
+  }
+
+  for (const key of skipSet) {
+    if (key >= refKey && key < nowKey) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isWeekendInBerlin(now: Date = new Date()): boolean {
@@ -101,11 +136,19 @@ export function applyDueChoreResets(
       return task;
     }
 
+    const taskWithSkip = task as TaskWithSkipMeta;
     const isPaused = Boolean(options.globalPaused || task.streak?.paused);
+    const skippedInGap = wasSkippedInPreviousPeriod(
+      taskWithSkip,
+      referenceTime,
+      now
+    );
     const scheduleMode: StreakScheduleMode =
       task.streak?.scheduleMode ?? options.globalScheduleMode ?? "daily";
     const skipStreakReset =
-      isPaused || (scheduleMode === "weekdays" && isWeekendInBerlin(now));
+      isPaused ||
+      skippedInGap ||
+      (scheduleMode === "weekdays" && isWeekendInBerlin(now));
 
     resetCount += 1;
     return {

@@ -28,7 +28,13 @@ export function getBerlinTodayKey(): string {
   }).format(new Date());
 }
 
+export function isValidDateKey(dateKey: string | undefined): dateKey is string {
+  if (!dateKey) return false;
+  return /^\d{4}-\d{2}-\d{2}$/.test(dateKey);
+}
+
 export function addDaysToDateKey(dateKey: string, days: number): string {
+  if (!isValidDateKey(dateKey)) return dateKey;
   const [y, m, d] = dateKey.split("-").map(Number);
   const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
   dt.setUTCDate(dt.getUTCDate() + days);
@@ -49,5 +55,6 @@ export function isPauseActive(
 ): boolean {
   if (!paused) return false;
   if (!pausedUntil) return true;
+  if (!isValidDateKey(pausedUntil)) return true;
   return todayKey <= pausedUntil;
 }
