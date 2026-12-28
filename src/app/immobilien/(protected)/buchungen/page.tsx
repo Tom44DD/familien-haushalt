@@ -25,6 +25,14 @@ export default async function BuchungenPage() {
 
   if (error) throw new Error(error.message);
 
+  const rows = (data ?? []) as ImmoJournalRow[];
+  const tableKey = rows
+    .map(
+      (r) =>
+        `${r.id}:${r.booking_date}:${r.doc_ref}:${r.status}:${r.receipt_path ?? ""}`
+    )
+    .join("|");
+
   return (
     <section className="space-y-6">
       <div>
@@ -33,14 +41,7 @@ export default async function BuchungenPage() {
           Vollständiges Journal für Warthaer Str. 14, WE 14 inklusive WG- und Umlage-Kennzeichen.
         </p>
       </div>
-      <JournalTableClient
-        key={(data ?? [])
-          .map((r: { id: string; status?: string; receipt_path?: string | null }) =>
-            `${r.id}:${r.status ?? ""}:${r.receipt_path ?? ""}`
-          )
-          .join("|")}
-        initialRows={(data ?? []) as ImmoJournalRow[]}
-      />
+      <JournalTableClient key={tableKey} initialRows={rows} />
     </section>
   );
 }

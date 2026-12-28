@@ -1,4 +1,3 @@
-// src/components/immo/JournalEntryForm.tsx
 "use client";
 
 import { useState } from "react";
@@ -14,6 +13,8 @@ const CATEGORIES = [
   "Hausgeld",
   "Instandhaltung",
   "Versicherung",
+  "Notarkosten",
+  "Grundbuchkosten",
   "Steuer / Buchhaltung",
   "Sonstiges",
 ];
@@ -54,6 +55,15 @@ const eur = new Intl.NumberFormat("de-DE", {
   currency: "EUR",
 });
 
+function parseMoneyInput(raw: string): number {
+  const cleaned = raw
+    .replace(/\s*(EUR|€)\s*/gi, "")
+    .replace(/\./g, "")
+    .replace(",", ".")
+    .trim();
+  return Number(cleaned);
+}
+
 function mapCategory(rawCategory: string | null): string | null {
   if (!rawCategory) return null;
   const normalized = rawCategory.trim().toLowerCase();
@@ -71,11 +81,15 @@ function mapCategory(rawCategory: string | null): string | null {
     return "Instandhaltung";
   }
   if (normalized.includes("versicher")) return "Versicherung";
+  if (normalized.includes("notar")) return "Notarkosten";
   if (
-    normalized.includes("steuer") ||
-    normalized.includes("buchhalt") ||
-    normalized.includes("notar")
+    normalized.includes("grundbuch") ||
+    normalized.includes("justiz") ||
+    normalized.includes("gericht")
   ) {
+    return "Grundbuchkosten";
+  }
+  if (normalized.includes("steuer") || normalized.includes("buchhalt")) {
     return "Steuer / Buchhaltung";
   }
   return "Sonstiges";
@@ -91,13 +105,15 @@ function extractSplitSuffix(ownRef: string, baseRef: string): string | null {
   const trimmed = ownRef.trim();
   if (!trimmed || isPlaceholderMonthRef(trimmed)) return null;
 
-  const knownSuffix = trimmed.match(/-(MIETE|NK|VERW|WEG|PUFFER)$/i);
+  const knownSuffix = trimmed.match(
+    /-(MIETE|NK|VERW|WEG|PUFFER|STROM|INTERNET)$/i
+  );
   if (knownSuffix) return knownSuffix[1].toUpperCase();
 
   const normalizedBase = baseRef.trim();
   if (normalizedBase && trimmed.toUpperCase().startsWith(normalizedBase.toUpperCase())) {
     const rest = trimmed.slice(normalizedBase.length).replace(/^[-_]+/, "");
-    if (rest && !/^\d{4}-\d{2}/.test(rest)) return rest;
+    if (rest && !/^\d{4}-\d{2}/.test(rest)) return rest.toUpperCase();
   }
 
   const lastSegment = trimmed.split("-").at(-1)?.trim();
@@ -120,7 +136,8 @@ function buildSplitDocRef(
 
   let baseRef = "";
   if (manualRef && !isPlaceholderMonthRef(manualRef)) {
-    baseRef = manualRef;
+    const abrMatch = manualRef.match(/^(ABR-\d{4}-\d{2})/i);
+    baseRef = abrMatch ? abrMatch[1].toUpperCase() : manualRef;
   } else if (ownRef && !isPlaceholderMonthRef(ownRef)) {
     const abrMatch = ownRef.match(/^(ABR-\d{4}-\d{2})/i);
     baseRef = abrMatch ? abrMatch[1].toUpperCase() : ownRef;
@@ -135,6 +152,15 @@ function buildSplitDocRef(
 
   const suffix = extractSplitSuffix(ownRef, baseRef);
   return suffix ? `${baseRef}-${suffix}` : `${baseRef}-${index + 1}`;
+}
+
+function mergeSplitNote(baseNote: string, userNote: string, marker: string): string {
+  const cleanUser = userNote.trim();
+  const combined =
+    cleanUser && !baseNote.toLowerCase().includes(cleanUser.toLowerCase())
+      ? `${baseNote} (${cleanUser})${marker}`
+      : `${baseNote}${marker}`;
+  return combined.slice(0, 500);
 }
 
 export function JournalEntryForm() {
@@ -206,9 +232,22 @@ export function JournalEntryForm() {
       setSelectedSplitIndexes(parsedSplits.map((_, idx) => idx));
 
       const draft = (body?.draft ?? null) as ParseDraft | null;
+      const visionConfigured = Boolean(body?.visionConfigured);
+      const extractedTextLength =
+        typeof body?.extractedTextLength === "number"
+          ? body.extractedTextLength
+          : null;
+
+      if (!visionConfigured && extractedTextLength === 0 && parsedSplits.length === 0) {
+        setParseNotice(
+          "Kein PDF-Text lesbar (Scan/Bild) – Vision ist deaktiviert, bitte Felder manuell prüfen."
+        );
+        return;
+      }
+
       if (!draft && parsedSplits.length === 0) {
         setParseNotice(
-          body?.visionConfigured
+          visionConfigured
             ? "Keine verwertbaren Felder erkannt – bitte manuell prüfen."
             : "Kein PDF-Text gefunden und Vision-Fallback ist nicht konfiguriert."
         );
@@ -216,7 +255,10 @@ export function JournalEntryForm() {
       }
 
       if (draft) {
-        if (draft.bookingDate && (overwriteExisting || parsedSplits.length >= 2 || !bookingDate)) {
+        if (
+          draft.bookingDate &&
+          (overwriteExisting || parsedSplits.length >= 2 || !bookingDate)
+        ) {
           setBookingDate(draft.bookingDate);
         }
         if (
@@ -349,7 +391,7 @@ export function JournalEntryForm() {
           amountEur: s.amountEur,
           allocatable: s.allocatable,
           status: s.status,
-          note: `${s.note}${marker}`.slice(0, 500),
+          note: mergeSplitNote(s.note, note, marker),
         };
 
         const res = await fetch("/api/immo/journal", {
@@ -397,7 +439,7 @@ export function JournalEntryForm() {
     e.preventDefault();
     setError(null);
 
-    const numericAmount = Number(amount.replace(",", "."));
+    const numericAmount = parseMoneyInput(amount);
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       setError("Bitte einen Betrag größer als 0 € eingeben.");
       return;
@@ -512,7 +554,7 @@ export function JournalEntryForm() {
           type="text"
           value={docRef}
           onChange={(e) => setDocRef(e.target.value)}
-          placeholder="z. B. ABR-2026-08 oder RE-409"
+          placeholder="z. B. H 980/0/1-2026 oder ABR-2026-10"
           className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-slate-100 focus:border-amber-400 focus:outline-none"
         />
       </label>

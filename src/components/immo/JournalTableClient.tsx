@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -26,9 +26,45 @@ export interface ImmoJournalRow {
   receipt_size?: number | null;
 }
 
+interface JournalGroup {
+  key: string;
+  baseRef: string;
+  bookingDate: string;
+  unit: string;
+  rows: ImmoJournalRow[];
+  income: number;
+  expense: number;
+  net: number;
+  hasAllocatable: boolean;
+  openCount: number;
+  primaryReceiptRow: ImmoJournalRow | null;
+  isCollapsible: boolean;
+}
+
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 const toNum = (v: number | string | null | undefined) =>
   Number.isFinite(Number(v)) ? Number(v) : 0;
+
+function deriveGroupKey(row: ImmoJournalRow): string {
+  const ref = row.doc_ref.trim().toUpperCase();
+  const unit = (row.unit ?? "WE 14 Gesamt").trim().toUpperCase();
+
+  // Deckt z. B. ABR-2026-08-... und ABR-2026-08-2026-08-... ab
+  const abrMatch = ref.match(/^(ABR-\d{4}-\d{2})/);
+  if (abrMatch) {
+    return `${abrMatch[1]}::${unit}`;
+  }
+
+  const suffixStripped = ref.replace(
+    /[-_\s]*(MIETE|NK|VERW|WEG|PUFFER|GESAMT|\d+)$/i,
+    ""
+  );
+  if (suffixStripped !== ref && suffixStripped.length >= 4) {
+    return `${row.booking_date}::${suffixStripped}::${unit}`;
+  }
+
+  return `SINGLE::${row.id}`;
+}
 
 export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRow[] }) {
   const router = useRouter();
@@ -39,6 +75,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [uploadTargetId, setUploadTargetId] = useState<string | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered = useMemo(() => {
@@ -57,6 +94,53 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       );
     });
   }, [rows, filter, query]);
+
+  const groups = useMemo<JournalGroup[]>(() => {
+    const map = new Map<string, ImmoJournalRow[]>();
+    const order: string[] = [];
+
+    for (const row of filtered) {
+      const key = deriveGroupKey(row);
+      if (!map.has(key)) {
+        map.set(key, []);
+        order.push(key);
+      }
+      map.get(key)!.push(row);
+    }
+
+    return order.map((key) => {
+      const groupRows = map.get(key)!;
+      const isCollapsible = !key.startsWith("SINGLE::") && groupRows.length >= 2;
+      const income = groupRows.reduce((sum, r) => sum + toNum(r.income_eur), 0);
+      const expense = groupRows.reduce((sum, r) => sum + toNum(r.expense_eur), 0);
+      const hasAllocatable = groupRows.some((r) => Boolean(r.allocatable));
+      const openCount = groupRows.filter((r) => r.status === "Offen").length;
+      const primaryReceiptRow =
+        groupRows.find((r) => Boolean(r.receipt_path || r.receipt_name)) ?? null;
+
+      const keyParts = key.split("::");
+      const baseRef = isCollapsible
+        ? key.startsWith("ABR-")
+          ? keyParts[0]
+          : keyParts[1] ?? groupRows[0].doc_ref
+        : groupRows[0].doc_ref;
+
+      return {
+        key,
+        baseRef,
+        bookingDate: groupRows[0].booking_date,
+        unit: groupRows[0].unit ?? "WE 14 Gesamt",
+        rows: groupRows,
+        income,
+        expense,
+        net: income - expense,
+        hasAllocatable,
+        openCount,
+        primaryReceiptRow,
+        isCollapsible,
+      };
+    });
+  }, [filtered]);
 
   const totals = useMemo(() => {
     const income = filtered.reduce((sum, r) => sum + toNum(r.income_eur), 0);
@@ -83,6 +167,10 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     const qs = params.toString();
     return qs ? `/api/immo/journal/export?${qs}` : "/api/immo/journal/export";
   }, [filter, query]);
+
+  function toggleGroup(key: string) {
+    setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
 
   async function handleToggleStatus(row: ImmoJournalRow) {
     const nextStatus = row.status === "Bezahlt" ? "Offen" : "Bezahlt";
@@ -233,6 +321,144 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     }
   }
 
+  function renderSingleRow(row: ImmoJournalRow, isChild = false) {
+    const amt =
+      row.entry_type === "Einnahme"
+        ? toNum(row.income_eur)
+        : toNum(row.expense_eur);
+    const isBusy = busyId === row.id;
+    const isConfirming = confirmId === row.id;
+    const hasReceipt = Boolean(row.receipt_path || row.receipt_name);
+
+    return (
+      <tr
+        key={row.id}
+        className={`group transition ${
+          isChild
+            ? "bg-[#0D121C]/90 hover:bg-[#151C2B]"
+            : "hover:bg-[#171E2E]/75"
+        }`}
+      >
+        <td className="px-3 py-3 whitespace-nowrap text-slate-300">
+          {isChild ? <span className="pl-5 text-slate-500">↳</span> : row.booking_date}
+        </td>
+        <td className="max-w-[260px] px-3 py-3">
+          <div className="truncate font-semibold text-slate-100" title={row.doc_ref}>
+            {row.doc_ref}
+          </div>
+          {row.note && (
+            <div className="line-clamp-2 text-xs text-slate-400" title={row.note}>
+              {row.note}
+            </div>
+          )}
+          {hasReceipt && (
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleOpenReceipt(row)}
+                className="max-w-[180px] truncate font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
+                title={row.receipt_name ?? "Beleg öffnen"}
+              >
+                {row.receipt_name ?? "Beleg öffnen"}
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleRemoveReceipt(row.id)}
+                className="text-slate-500 hover:text-red-400 disabled:opacity-50"
+              >
+                entfernen
+              </button>
+            </div>
+          )}
+        </td>
+        <td className="px-3 py-3 text-slate-300">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span>{row.category}</span>
+            {row.allocatable && (
+              <span className="rounded-full border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                umlagefähig
+              </span>
+            )}
+          </div>
+        </td>
+        <td className="px-3 py-3 text-slate-400">{row.unit ?? "WE 14 Gesamt"}</td>
+        <td
+          className={`px-3 py-3 text-right font-semibold whitespace-nowrap ${
+            row.entry_type === "Einnahme" ? "text-emerald-400" : "text-red-400"
+          }`}
+        >
+          {row.entry_type === "Einnahme" ? "+" : "-"}
+          {eur.format(amt)}
+        </td>
+        <td className="px-3 py-3 whitespace-nowrap">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleToggleStatus(row)}
+            title="Status umschalten"
+            className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium transition disabled:opacity-50 ${
+              row.status === "Bezahlt"
+                ? "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                : "bg-amber-400/20 text-amber-300 hover:bg-amber-400/30"
+            }`}
+          >
+            {row.status}
+          </button>
+        </td>
+        <td
+          className={`sticky right-0 px-3 py-3 text-right whitespace-nowrap shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.65)] ${
+            isChild
+              ? "bg-[#0D121C] group-hover:bg-[#151C2B]"
+              : "bg-[#111622] group-hover:bg-[#171E2E]"
+          }`}
+        >
+          {isConfirming ? (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleDelete(row.id)}
+                className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {isBusy ? "Löscht…" : "Wirklich löschen"}
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setConfirmId(null)}
+                className="rounded-lg border border-[#242E42] px-2 py-1 text-xs text-slate-300 hover:bg-[#171E2E]"
+              >
+                Abbruch
+              </button>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => triggerReceiptUpload(row.id)}
+                className="rounded-lg border border-[#242E42] bg-[#171E2E] px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50"
+              >
+                {hasReceipt ? "Beleg ersetzen" : "Beleg"}
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setConfirmId(row.id)}
+                aria-label={`Buchung ${row.doc_ref} löschen`}
+                className="rounded-lg border border-red-500/35 px-2.5 py-1 text-xs font-medium text-red-300 transition hover:bg-red-950/60 disabled:opacity-50"
+              >
+                Löschen
+              </button>
+            </div>
+          )}
+        </td>
+      </tr>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <input
@@ -347,133 +573,26 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1D2536]">
-              {filtered.map((row) => {
-                const amt =
-                  row.entry_type === "Einnahme"
-                    ? toNum(row.income_eur)
-                    : toNum(row.expense_eur);
-                const isBusy = busyId === row.id;
-                const isConfirming = confirmId === row.id;
-                const hasReceipt = Boolean(row.receipt_path || row.receipt_name);
+              {groups.map((group) => {
+                if (!group.isCollapsible) {
+                  return renderSingleRow(group.rows[0], false);
+                }
+
+                const isExpanded = Boolean(expandedGroups[group.key]);
 
                 return (
-                  <tr key={row.id} className="group transition hover:bg-[#171E2E]/75">
-                    <td className="px-3 py-3 whitespace-nowrap text-slate-300">
-                      {row.booking_date}
-                    </td>
-                    <td className="max-w-[260px] px-3 py-3">
-                      <div className="truncate font-semibold text-slate-100" title={row.doc_ref}>
-                        {row.doc_ref}
-                      </div>
-                      {row.note && (
-                        <div className="line-clamp-2 text-xs text-slate-400" title={row.note}>
-                          {row.note}
-                        </div>
-                      )}
-                      {hasReceipt && (
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleOpenReceipt(row)}
-                            className="max-w-[180px] truncate font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
-                            title={row.receipt_name ?? "Beleg öffnen"}
-                          >
-                            {row.receipt_name ?? "Beleg öffnen"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleRemoveReceipt(row.id)}
-                            className="text-slate-500 hover:text-red-400 disabled:opacity-50"
-                          >
-                            entfernen
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 text-slate-300">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span>{row.category}</span>
-                        {row.allocatable && (
-                          <span className="rounded-full border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                            umlagefähig
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-3 py-3 text-slate-400">{row.unit ?? "WE 14 Gesamt"}</td>
-                    <td
-                      className={`px-3 py-3 text-right font-semibold whitespace-nowrap ${
-                        row.entry_type === "Einnahme"
-                          ? "text-emerald-400"
-                          : "text-red-400"
-                      }`}
-                    >
-                      {row.entry_type === "Einnahme" ? "+" : "-"}
-                      {eur.format(amt)}
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleToggleStatus(row)}
-                        title="Status umschalten"
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium transition disabled:opacity-50 ${
-                          row.status === "Bezahlt"
-                            ? "bg-slate-800 text-slate-200 hover:bg-slate-700"
-                            : "bg-amber-400/20 text-amber-300 hover:bg-amber-400/30"
-                        }`}
-                      >
-                        {row.status}
-                      </button>
-                    </td>
-                    <td className="sticky right-0 bg-[#111622] px-3 py-3 text-right whitespace-nowrap shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.65)] group-hover:bg-[#171E2E]">
-                      {isConfirming ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleDelete(row.id)}
-                            className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
-                          >
-                            {isBusy ? "Löscht…" : "Wirklich löschen"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => setConfirmId(null)}
-                            className="rounded-lg border border-[#242E42] px-2 py-1 text-xs text-slate-300 hover:bg-[#171E2E]"
-                          >
-                            Abbruch
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => triggerReceiptUpload(row.id)}
-                            className="rounded-lg border border-[#242E42] bg-[#171E2E] px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50"
-                          >
-                            {hasReceipt ? "Beleg ersetzen" : "Beleg"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => setConfirmId(row.id)}
-                            aria-label={`Buchung ${row.doc_ref} löschen`}
-                            className="rounded-lg border border-red-500/35 px-2.5 py-1 text-xs font-medium text-red-300 transition hover:bg-red-950/60 disabled:opacity-50"
-                          >
-                            Löschen
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
+                  <FragmentGroupRows
+                    key={group.key}
+                    group={group}
+                    isExpanded={isExpanded}
+                    busyId={busyId}
+                    onToggle={() => toggleGroup(group.key)}
+                    onOpenReceipt={handleOpenReceipt}
+                    renderChild={(row) => renderSingleRow(row, true)}
+                  />
                 );
               })}
-              {filtered.length === 0 && (
+              {groups.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                     Keine passenden Buchungen gefunden.
@@ -485,5 +604,99 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         </div>
       </div>
     </div>
+  );
+}
+
+function FragmentGroupRows({
+  group,
+  isExpanded,
+  busyId,
+  onToggle,
+  onOpenReceipt,
+  renderChild,
+}: {
+  group: JournalGroup;
+  isExpanded: boolean;
+  busyId: string | null;
+  onToggle: () => void;
+  onOpenReceipt: (row: ImmoJournalRow) => Promise<void>;
+  renderChild: (row: ImmoJournalRow) => ReactNode;
+}) {
+  return (
+    <Fragment>
+      <tr className="group bg-[#141B2B]/80 transition hover:bg-[#1B2438]">
+        <td className="px-3 py-3 whitespace-nowrap text-slate-300">
+          {group.bookingDate}
+        </td>
+        <td className="max-w-[280px] px-3 py-3">
+          <button
+            type="button"
+            onClick={onToggle}
+            className="flex items-center gap-2 text-left font-semibold text-amber-200 hover:text-amber-100"
+          >
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-[#0B0F17] text-xs text-amber-300">
+              {isExpanded ? "▾" : "▸"}
+            </span>
+            <span className="truncate">{group.baseRef}</span>
+          </button>
+          <div className="mt-1 flex flex-wrap items-center gap-2 pl-7 text-xs text-slate-400">
+            <span>{group.rows.length} Positionen</span>
+            <span>·</span>
+            <span className="text-emerald-400">+{eur.format(group.income)}</span>
+            <span className="text-red-400">-{eur.format(group.expense)}</span>
+            {group.primaryReceiptRow && (
+              <button
+                type="button"
+                disabled={busyId === group.primaryReceiptRow.id}
+                onClick={() => void onOpenReceipt(group.primaryReceiptRow!)}
+                className="font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
+              >
+                {group.primaryReceiptRow.receipt_name ?? "Beleg öffnen"}
+              </button>
+            )}
+          </div>
+        </td>
+        <td className="px-3 py-3 text-slate-300">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-slate-200">Monatsabrechnung</span>
+            {group.hasAllocatable && (
+              <span className="rounded-full border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                teils umlagefähig
+              </span>
+            )}
+          </div>
+        </td>
+        <td className="px-3 py-3 text-slate-400">{group.unit}</td>
+        <td
+          className={`px-3 py-3 text-right font-semibold whitespace-nowrap ${
+            group.net >= 0 ? "text-emerald-400" : "text-red-400"
+          }`}
+        >
+          {group.net >= 0 ? "+" : ""}
+          {eur.format(group.net)}
+        </td>
+        <td className="px-3 py-3 whitespace-nowrap">
+          <span
+            className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
+              group.openCount === 0
+                ? "bg-slate-800 text-slate-200"
+                : "bg-amber-400/20 text-amber-300"
+            }`}
+          >
+            {group.openCount === 0 ? "Bezahlt" : `${group.openCount} offen`}
+          </span>
+        </td>
+        <td className="sticky right-0 bg-[#141B2B] px-3 py-3 text-right whitespace-nowrap shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.65)] group-hover:bg-[#1B2438]">
+          <button
+            type="button"
+            onClick={onToggle}
+            className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-2.5 py-1 text-xs font-medium text-amber-200 transition hover:bg-amber-400/20"
+          >
+            {isExpanded ? "Einklappen" : "Details"}
+          </button>
+        </td>
+      </tr>
+      {isExpanded && group.rows.map((row) => renderChild(row))}
+    </Fragment>
   );
 }
