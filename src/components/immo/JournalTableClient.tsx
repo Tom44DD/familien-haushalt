@@ -61,7 +61,12 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   const totals = useMemo(() => {
     const income = filtered.reduce((sum, r) => sum + toNum(r.income_eur), 0);
     const expense = filtered.reduce((sum, r) => sum + toNum(r.expense_eur), 0);
-    return { income, expense, net: income - expense };
+    return {
+      income,
+      expense,
+      net: income - expense,
+      ownContribution: Math.max(0, expense - income),
+    };
   }, [filtered]);
 
   const exportUrl = useMemo(() => {
@@ -237,7 +242,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 p-1">
+        <div className="inline-flex flex-wrap gap-1 rounded-2xl border border-[#242E42] bg-[#111622] p-1">
           {(
             [
               ["ALL", "Alle"],
@@ -250,10 +255,10 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
                 filter === key
-                  ? "bg-emerald-500/20 text-emerald-300"
-                  : "text-slate-400 hover:text-white"
+                  ? "bg-amber-400 text-[#111622]"
+                  : "text-slate-400 hover:bg-[#171E2E] hover:text-slate-100"
               }`}
             >
               {label}
@@ -267,23 +272,23 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Suche nach Beleg, WG-Zimmer, Notiz…"
-            className="w-64 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500"
+            className="w-64 rounded-xl border border-[#242E42] bg-[#111622] px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
           />
           <a
             href={exportUrl}
-            className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+            className="rounded-xl border border-[#242E42] bg-[#111622] px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-amber-400/50 hover:bg-[#171E2E]"
           >
             CSV
           </a>
           <a
             href={`${exportUrl}${exportUrl.includes("?") ? "&" : "?"}format=datev`}
-            className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25"
+            className="rounded-xl border border-amber-400/50 bg-amber-400/15 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-400/25"
           >
             DATEV
           </a>
           <Link
             href="/immobilien/neu"
-            className="rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+            className="rounded-xl bg-amber-400 px-4 py-1.5 text-xs font-semibold text-[#111622] transition hover:bg-amber-300"
           >
             + Buchung
           </Link>
@@ -291,30 +296,42 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       </div>
 
       {feedback && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300">
+        <div className="rounded-2xl border border-red-500/40 bg-red-950/50 px-4 py-2.5 text-sm text-red-300">
           {feedback}
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm tabular-nums">
-          <span className="text-slate-400">Filter-Einnahmen: </span>
-          <span className="font-semibold text-emerald-400">{eur.format(totals.income)}</span>
+      <div className="grid gap-3 sm:grid-cols-4">
+        <div className="rounded-2xl border border-[#242E42] bg-[#111622] px-4 py-3 text-sm tabular-nums">
+          <div className="text-xs text-slate-400">Einnahmen</div>
+          <div className="mt-0.5 font-semibold text-emerald-400">{eur.format(totals.income)}</div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm tabular-nums">
-          <span className="text-slate-400">Filter-Ausgaben: </span>
-          <span className="font-semibold text-rose-400">{eur.format(totals.expense)}</span>
+        <div className="rounded-2xl border border-[#242E42] bg-[#111622] px-4 py-3 text-sm tabular-nums">
+          <div className="text-xs text-slate-400">Ausgaben</div>
+          <div className="mt-0.5 font-semibold text-red-400">{eur.format(totals.expense)}</div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm tabular-nums">
-          <span className="text-slate-400">Saldo: </span>
-          <span className="font-semibold text-slate-100">{eur.format(totals.net)}</span>
+        <div className="rounded-2xl border border-[#242E42] bg-[#111622] px-4 py-3 text-sm tabular-nums">
+          <div className="text-xs text-slate-400">Saldo</div>
+          <div
+            className={`mt-0.5 font-semibold ${
+              totals.net >= 0 ? "text-emerald-400" : "text-red-400"
+            }`}
+          >
+            {eur.format(totals.net)}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-amber-400/50 bg-[#1A1811] px-4 py-3 text-sm tabular-nums">
+          <div className="text-xs text-amber-300">Eigenbeitrag</div>
+          <div className="mt-0.5 font-semibold text-amber-200">
+            {eur.format(totals.ownContribution)}
+          </div>
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60">
+      <div className="overflow-hidden rounded-3xl border border-[#242E42] bg-[#111622]">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm tabular-nums">
-            <thead className="bg-slate-950/60 text-xs uppercase text-slate-400">
+            <thead className="border-b border-[#242E42] bg-[#171E2E] text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               <tr>
                 <th className="px-4 py-3">Datum</th>
                 <th className="px-4 py-3">Beleg</th>
@@ -325,7 +342,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                 <th className="px-4 py-3 text-right">Aktionen</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/80">
+            <tbody className="divide-y divide-[#1D2536]">
               {filtered.map((row) => {
                 const amt =
                   row.entry_type === "Einnahme"
@@ -336,10 +353,12 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                 const hasReceipt = Boolean(row.receipt_path || row.receipt_name);
 
                 return (
-                  <tr key={row.id} className="hover:bg-slate-800/40">
-                    <td className="px-4 py-3 whitespace-nowrap">{row.booking_date}</td>
+                  <tr key={row.id} className="transition hover:bg-[#171E2E]/75">
+                    <td className="px-4 py-3 whitespace-nowrap text-slate-300">
+                      {row.booking_date}
+                    </td>
                     <td className="px-4 py-3">
-                      <div className="font-medium text-slate-100">{row.doc_ref}</div>
+                      <div className="font-semibold text-slate-100">{row.doc_ref}</div>
                       {row.note && (
                         <div className="text-xs text-slate-400">{row.note}</div>
                       )}
@@ -349,7 +368,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleOpenReceipt(row)}
-                            className="text-emerald-300 underline-offset-2 hover:underline disabled:opacity-50"
+                            className="font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
                           >
                             {row.receipt_name ?? "Beleg öffnen"}
                           </button>
@@ -357,7 +376,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleRemoveReceipt(row.id)}
-                            className="text-slate-400 hover:text-rose-300 disabled:opacity-50"
+                            className="text-slate-500 hover:text-red-400 disabled:opacity-50"
                           >
                             entfernen
                           </button>
@@ -367,17 +386,17 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                     <td className="px-4 py-3 text-slate-300">
                       {row.category}
                       {row.allocatable && (
-                        <span className="ml-2 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                        <span className="ml-2 rounded-full border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                           umlagefähig
                         </span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-slate-400">{row.unit ?? "WE 14 Gesamt"}</td>
                     <td
-                      className={`px-4 py-3 text-right font-medium whitespace-nowrap ${
+                      className={`px-4 py-3 text-right font-semibold whitespace-nowrap ${
                         row.entry_type === "Einnahme"
                           ? "text-emerald-400"
-                          : "text-rose-400"
+                          : "text-red-400"
                       }`}
                     >
                       {row.entry_type === "Einnahme" ? "+" : "-"}
@@ -389,10 +408,10 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                         disabled={isBusy}
                         onClick={() => handleToggleStatus(row)}
                         title="Status umschalten"
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs transition disabled:opacity-50 ${
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium transition disabled:opacity-50 ${
                           row.status === "Bezahlt"
-                            ? "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                            : "bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                            ? "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                            : "bg-amber-400/20 text-amber-300 hover:bg-amber-400/30"
                         }`}
                       >
                         {row.status}
@@ -405,7 +424,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleDelete(row.id)}
-                            className="rounded-lg bg-rose-500/20 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/30 disabled:opacity-50"
+                            className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
                           >
                             {isBusy ? "Löscht…" : "Wirklich löschen"}
                           </button>
@@ -413,7 +432,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                             type="button"
                             disabled={isBusy}
                             onClick={() => setConfirmId(null)}
-                            className="rounded-lg border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                            className="rounded-lg border border-[#242E42] px-2 py-1 text-xs text-slate-300 hover:bg-[#171E2E]"
                           >
                             Abbruch
                           </button>
@@ -424,7 +443,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                             type="button"
                             disabled={isBusy}
                             onClick={() => triggerReceiptUpload(row.id)}
-                            className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
+                            className="rounded-lg border border-[#242E42] bg-[#171E2E] px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50"
                           >
                             {hasReceipt ? "Beleg ersetzen" : "Beleg"}
                           </button>
@@ -432,7 +451,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                             type="button"
                             disabled={isBusy}
                             onClick={() => setConfirmId(row.id)}
-                            className="rounded-lg border border-rose-500/30 px-2.5 py-1 text-xs text-rose-300 transition hover:bg-rose-500/15 disabled:opacity-50"
+                            className="rounded-lg border border-red-500/35 px-2.5 py-1 text-xs font-medium text-red-300 transition hover:bg-red-950/60 disabled:opacity-50"
                           >
                             Löschen
                           </button>

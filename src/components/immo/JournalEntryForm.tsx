@@ -107,11 +107,7 @@ export function JournalEntryForm() {
         return;
       }
 
-      const createdId =
-        body?.id ??
-        body?.entry?.id ??
-        body?.data?.id ??
-        null;
+      const createdId = body?.id ?? body?.entry?.id ?? body?.data?.id ?? null;
 
       if (receiptFile) {
         if (!createdId) {
@@ -153,21 +149,21 @@ export function JournalEntryForm() {
   return (
     <form
       onSubmit={handleSubmit}
-      className="grid gap-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6 md:grid-cols-2"
+      className="grid gap-5 rounded-3xl border border-[#242E42] bg-[#111622] p-6 md:grid-cols-2"
     >
       <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-1">
+        <div className="inline-flex rounded-2xl border border-[#242E42] bg-[#0B0F17] p-1">
           {(["Einnahme", "Ausgabe"] as const).map((type) => (
             <button
               key={type}
               type="button"
               onClick={() => setEntryType(type)}
-              className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${
+              className={`rounded-xl px-4 py-1.5 text-sm font-semibold transition ${
                 entryType === type
                   ? type === "Einnahme"
                     ? "bg-emerald-500/20 text-emerald-300"
-                    : "bg-rose-500/20 text-rose-300"
-                  : "text-slate-400 hover:text-white"
+                    : "bg-red-500/20 text-red-300"
+                  : "text-slate-400 hover:text-slate-100"
               }`}
             >
               {type}
@@ -180,33 +176,33 @@ export function JournalEntryForm() {
       </div>
 
       <label className="space-y-1.5 text-sm">
-        <span className="text-slate-300">Buchungsdatum</span>
+        <span className="font-medium text-slate-300">Buchungsdatum</span>
         <input
           type="date"
           required
           value={bookingDate}
           onChange={(e) => setBookingDate(e.target.value)}
-          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-slate-100 focus:border-amber-400 focus:outline-none"
         />
       </label>
 
       <label className="space-y-1.5 text-sm">
-        <span className="text-slate-300">Belegnummer / Referenz</span>
+        <span className="font-medium text-slate-300">Belegnummer / Referenz</span>
         <input
           type="text"
           value={docRef}
           onChange={(e) => setDocRef(e.target.value)}
           placeholder="z. B. MIETE-2026-12 oder RE-409"
-          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-slate-100 focus:border-amber-400 focus:outline-none"
         />
       </label>
 
       <label className="space-y-1.5 text-sm">
-        <span className="text-slate-300">Kategorie</span>
+        <span className="font-medium text-slate-300">Kategorie</span>
         <select
           value={category}
           onChange={(e) => setCategory(e.target.value)}
-          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-slate-100 focus:border-amber-400 focus:outline-none"
         >
           {CATEGORIES.map((c) => (
             <option key={c} value={c}>
@@ -217,11 +213,11 @@ export function JournalEntryForm() {
       </label>
 
       <label className="space-y-1.5 text-sm">
-        <span className="text-slate-300">Einheit</span>
+        <span className="font-medium text-slate-300">Einheit</span>
         <select
           value={unit}
           onChange={(e) => setUnit(e.target.value)}
-          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-slate-100 focus:border-amber-400 focus:outline-none"
         >
           {UNITS.map((u) => (
             <option key={u} value={u}>
@@ -232,7 +228,7 @@ export function JournalEntryForm() {
       </label>
 
       <label className="space-y-1.5 text-sm">
-        <span className="text-slate-300">Betrag (€)</span>
+        <span className="font-medium text-slate-300">Betrag (€)</span>
         <input
           type="text"
           inputMode="decimal"
@@ -240,16 +236,16 @@ export function JournalEntryForm() {
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           placeholder="0,00"
-          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 tabular-nums"
+          className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-slate-100 tabular-nums focus:border-amber-400 focus:outline-none"
         />
       </label>
 
       <label className="space-y-1.5 text-sm">
-        <span className="text-slate-300">Status</span>
+        <span className="font-medium text-slate-300">Status</span>
         <select
           value={status}
           onChange={(e) => setStatus(e.target.value as "Bezahlt" | "Offen")}
-          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-slate-100 focus:border-amber-400 focus:outline-none"
         >
           <option value="Bezahlt">Bezahlt</option>
           <option value="Offen">Offen</option>
@@ -257,21 +253,21 @@ export function JournalEntryForm() {
       </label>
 
       <label className="space-y-1.5 text-sm md:col-span-2">
-        <span className="text-slate-300">Beleg / PDF (optional, max. 10 MB)</span>
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-700 bg-slate-950/80 px-4 py-3">
+        <span className="font-medium text-slate-300">Beleg / PDF (optional, max. 10 MB)</span>
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-[#2F3A52] bg-[#0B0F17] px-4 py-3">
           <input
             type="file"
             accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
             onChange={handleFileChange}
-            className="text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-500/20 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-emerald-300 hover:file:bg-emerald-500/30"
+            className="text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-amber-400 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#111622] hover:file:bg-amber-300"
           />
           {receiptFile && (
             <div className="flex items-center gap-2 text-xs text-slate-300">
-              <span className="truncate max-w-xs">{receiptFile.name}</span>
+              <span className="max-w-xs truncate font-medium">{receiptFile.name}</span>
               <button
                 type="button"
                 onClick={() => setReceiptFile(null)}
-                className="text-rose-400 hover:text-rose-300"
+                className="font-medium text-red-400 hover:text-red-300"
               >
                 Entfernen
               </button>
@@ -281,14 +277,14 @@ export function JournalEntryForm() {
       </label>
 
       <label className="space-y-1.5 text-sm md:col-span-2">
-        <span className="text-slate-300">Notiz (optional)</span>
+        <span className="font-medium text-slate-300">Notiz (optional)</span>
         <input
           type="text"
           value={note}
           onChange={(e) => setNote(e.target.value)}
           maxLength={500}
           placeholder="z. B. Abschlag Hausverwaltung oder Mieter-Hinweis"
-          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-slate-100 focus:border-amber-400 focus:outline-none"
         />
       </label>
 
@@ -297,13 +293,13 @@ export function JournalEntryForm() {
           type="checkbox"
           checked={allocatable}
           onChange={(e) => setAllocatable(e.target.checked)}
-          className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500"
+          className="h-4 w-4 rounded border-[#2F3A52] accent-amber-400"
         />
         <span>Umlagefähig auf Nebenkostenabrechnung</span>
       </label>
 
       {error && (
-        <p className="md:col-span-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300">
+        <p className="md:col-span-2 rounded-2xl border border-red-500/40 bg-red-950/50 px-4 py-2.5 text-sm text-red-300">
           {error}
         </p>
       )}
@@ -312,14 +308,14 @@ export function JournalEntryForm() {
         <button
           type="button"
           onClick={() => router.back()}
-          className="rounded-xl border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800"
+          className="rounded-xl border border-[#242E42] px-4 py-2 text-sm font-medium text-slate-300 hover:bg-[#171E2E]"
         >
           Abbrechen
         </button>
         <button
           type="submit"
           disabled={saving}
-          className="rounded-xl bg-emerald-500 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+          className="rounded-xl bg-amber-400 px-5 py-2 text-sm font-semibold text-[#111622] transition hover:bg-amber-300 disabled:opacity-50"
         >
           {saving
             ? receiptFile

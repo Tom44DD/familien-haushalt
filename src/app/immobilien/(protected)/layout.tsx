@@ -15,8 +15,8 @@ export default async function ImmobilienProtectedLayout({
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <div className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_at_top,rgba(16,185,129,0.14),transparent_65%)]" />
+    <div className="min-h-screen bg-[#0B0F17] text-slate-100">
+      <div className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_at_top,rgba(250,204,21,0.14),transparent_65%)]" />
 
       <ImmoNav userEmail={session.email ?? undefined} />
 

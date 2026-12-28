@@ -163,17 +163,24 @@ export default function ImmobilienLoginPage() {
   }
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center bg-slate-950 p-6 text-slate-100">
-      <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
+    <main className="relative mx-auto flex min-h-screen max-w-md flex-col justify-center bg-[#0B0F17] p-6 text-slate-100">
+      <div className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_at_top,rgba(250,204,21,0.14),transparent_65%)]" />
+
+      <div className="relative space-y-4 rounded-3xl border border-[#242E42] bg-[#111622] p-6">
         <div className="space-y-1">
-          <h1 className="text-xl font-semibold">Immobilien-Login</h1>
+          <span className="inline-flex rounded-full border border-amber-400/40 bg-amber-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+            WE 14 · Owner-Portal
+          </span>
+          <h1 className="pt-1 text-xl font-semibold text-slate-100">
+            Immobilien-Login
+          </h1>
           <p className="text-sm text-slate-400">
             Nur für den verifizierten Eigentümer-Account (Warthaer Str. 14, WE 14).
           </p>
         </div>
 
         {currentUserEmail && (
-          <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+          <div className="flex items-center justify-between rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
             <span>Aktive Session: {currentUserEmail}</span>
             <div className="flex gap-3">
               <button
@@ -182,7 +189,7 @@ export default function ImmobilienLoginPage() {
                   router.replace("/immobilien");
                   router.refresh();
                 }}
-                className="underline"
+                className="font-medium underline"
               >
                 Zu /immobilien
               </button>
@@ -197,10 +204,10 @@ export default function ImmobilienLoginPage() {
           <button
             type="button"
             onClick={() => setMode("password")}
-            className={`rounded-xl border px-3 py-1.5 ${
+            className={`rounded-xl border px-3 py-1.5 transition ${
               mode === "password"
-                ? "border-emerald-500/50 bg-emerald-500/15 font-semibold text-emerald-300"
-                : "border-slate-800 text-slate-400 hover:text-white"
+                ? "border-amber-400 bg-amber-400 font-semibold text-[#111622]"
+                : "border-[#242E42] bg-[#0B0F17] text-slate-400 hover:text-slate-100"
             }`}
           >
             Passwort
@@ -208,10 +215,10 @@ export default function ImmobilienLoginPage() {
           <button
             type="button"
             onClick={() => setMode("magic")}
-            className={`rounded-xl border px-3 py-1.5 ${
+            className={`rounded-xl border px-3 py-1.5 transition ${
               mode === "magic"
-                ? "border-emerald-500/50 bg-emerald-500/15 font-semibold text-emerald-300"
-                : "border-slate-800 text-slate-400 hover:text-white"
+                ? "border-amber-400 bg-amber-400 font-semibold text-[#111622]"
+                : "border-[#242E42] bg-[#0B0F17] text-slate-400 hover:text-slate-100"
             }`}
           >
             Magic Link
@@ -231,7 +238,7 @@ export default function ImmobilienLoginPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@domain.de"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+              className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
             />
           </div>
 
@@ -247,18 +254,18 @@ export default function ImmobilienLoginPage() {
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 focus:border-amber-400 focus:outline-none"
               />
             </div>
           )}
 
           {error && (
-            <p className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+            <p className="rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-sm text-red-300">
               {error}
             </p>
           )}
           {message && (
-            <p className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-300">
+            <p className="rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-200">
               {message}
             </p>
           )}
@@ -266,7 +273,7 @@ export default function ImmobilienLoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+            className="w-full rounded-xl bg-amber-400 px-4 py-2 text-sm font-semibold text-[#111622] transition hover:bg-amber-300 disabled:opacity-50"
           >
             {loading
               ? "Bitte warten…"
@@ -281,7 +288,7 @@ export default function ImmobilienLoginPage() {
             type="button"
             onClick={handleResetPassword}
             disabled={loading}
-            className="text-xs text-slate-400 underline hover:text-slate-200"
+            className="text-xs text-slate-400 underline hover:text-amber-300"
           >
             Passwort vergessen / setzen
           </button>
