@@ -1,11 +1,10 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
 import { getSupabaseServer } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
 
-interface ImmoJournalRow {
+interface Row {
   id: string;
   booking_date: string;
   doc_ref: string;
@@ -16,112 +15,158 @@ interface ImmoJournalRow {
   status: "Bezahlt" | "Offen";
 }
 
-const eurFormatter = new Intl.NumberFormat("de-DE", {
-  style: "currency",
-  currency: "EUR",
-});
+const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+const num = (v: number | string | null | undefined) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
-function toAmount(value: number | string | null | undefined): number {
-  const parsed = Number(value ?? 0);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-export default async function ImmobilienPage() {
+export default async function ImmobilienOverviewPage() {
   const session = await getVerifiedImmoSession();
-  if (!session) {
-    redirect("/immobilien/login");
-  }
-
-  const ownerUserId = process.env.IMMO_OWNER_USER_ID?.trim();
-  if (!ownerUserId || session.userId.toLowerCase() !== ownerUserId.toLowerCase()) {
-    redirect("/immobilien/login");
-  }
-
   const supabase = getSupabaseServer();
-  const { data: entries, error } = await supabase
+
+  const { data, error } = await supabase
     .schema("immo")
     .from("journal_entries")
     .select("id, booking_date, doc_ref, entry_type, category, income_eur, expense_eur, status")
-    .eq("owner_user_id", ownerUserId)
+    .eq("owner_user_id", session!.userId)
     .order("booking_date", { ascending: false });
 
-  if (error) {
-    throw new Error(`Journal konnte nicht geladen werden: ${error.message}`);
-  }
+  if (error) throw new Error(error.message);
 
-  const rows = (entries ?? []) as ImmoJournalRow[];
-
-  let totalIncome = 0;
-  let totalExpense = 0;
-  let openCount = 0;
-
-  for (const row of rows) {
-    totalIncome += toAmount(row.income_eur);
-    totalExpense += toAmount(row.expense_eur);
-    if (row.status === "Offen") openCount += 1;
-  }
-
-  const balance = totalIncome - totalExpense;
+  const rows = (data ?? []) as Row[];
+  const income = rows.reduce((s, r) => s + num(r.income_eur), 0);
+  const expense = rows.reduce((s, r) => s + num(r.expense_eur), 0);
+  const balance = income - expense;
+  const openRows = rows.filter((r) => r.status === "Offen");
+  const openSum = openRows.reduce((s, r) => s + Math.max(num(r.income_eur), num(r.expense_eur)), 0);
+  const ratio = income > 0 ? Math.min(100, Math.round((expense / income) * 100)) : 0;
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 p-6">
-      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-neutral-800 pb-4">
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold">Immobilien – Warthaer Str. 14, WE 14</h1>
-          <p className="text-sm text-neutral-400">
-            Eigentümerzugang verifiziert ({session.email}) · Offene Posten: {openCount}
+          <h1 className="text-3xl font-semibold tracking-tight">Finanz-Cockpit</h1>
+          <p className="text-sm text-slate-400">
+            Aktueller Stand über {rows.length} Buchungen · Kostenquote {ratio}%
           </p>
         </div>
-        <div className="text-right text-sm tabular-nums">
-          <div>Einnahmen: {eurFormatter.format(totalIncome)}</div>
-          <div>Ausgaben: {eurFormatter.format(totalExpense)}</div>
-          <div className={`font-semibold ${balance < 0 ? "text-amber-400" : "text-emerald-400"}`}>
-            Saldo: {eurFormatter.format(balance)}
-          </div>
-          <Link href="/immobilien/login" className="mt-1 inline-block text-xs underline">
-            Account wechseln
+        <div className="flex gap-2.5">
+          <Link
+            href="/immobilien/buchungen"
+            className="rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-800"
+          >
+            Journal öffnen
+          </Link>
+          <Link
+            href="/immobilien/neu"
+            className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
+          >
+            + Buchung
           </Link>
         </div>
-      </header>
+      </div>
 
-      <section className="overflow-x-auto rounded border border-neutral-800">
-        <table className="w-full text-left text-sm tabular-nums">
-          <thead className="bg-neutral-900 text-neutral-200">
-            <tr>
-              <th className="p-2.5">Datum</th>
-              <th className="p-2.5">Beleg</th>
-              <th className="p-2.5">Kategorie</th>
-              <th className="p-2.5 text-right">Einnahme</th>
-              <th className="p-2.5 text-right">Ausgabe</th>
-              <th className="p-2.5">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="p-6 text-center text-neutral-400">
-                  Keine Buchungen für diesen Eigentümer-Account vorhanden.
-                </td>
-              </tr>
-            ) : (
-              rows.map((r) => (
-                <tr key={r.id} className="border-t border-neutral-800">
-                  <td className="p-2.5 whitespace-nowrap">{r.booking_date}</td>
-                  <td className="p-2.5">{r.doc_ref}</td>
-                  <td className="p-2.5">{r.category}</td>
-                  <td className="p-2.5 text-right whitespace-nowrap">
-                    {eurFormatter.format(toAmount(r.income_eur))}
-                  </td>
-                  <td className="p-2.5 text-right whitespace-nowrap">
-                    {eurFormatter.format(toAmount(r.expense_eur))}
-                  </td>
-                  <td className="p-2.5 whitespace-nowrap">{r.status}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="text-xs uppercase tracking-wider text-slate-400">Einnahmen</div>
+          <div className="mt-2 text-2xl font-semibold text-emerald-400 tabular-nums">
+            {eur.format(income)}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="text-xs uppercase tracking-wider text-slate-400">Ausgaben</div>
+          <div className="mt-2 text-2xl font-semibold text-rose-400 tabular-nums">
+            {eur.format(expense)}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="text-xs uppercase tracking-wider text-slate-400">Saldo</div>
+          <div
+            className={`mt-2 text-2xl font-semibold tabular-nums ${
+              balance >= 0 ? "text-slate-100" : "text-amber-400"
+            }`}
+          >
+            {eur.format(balance)}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="text-xs uppercase tracking-wider text-slate-400">Offene Posten</div>
+          <div className="mt-2 text-2xl font-semibold text-amber-300 tabular-nums">
+            {openRows.length} · {eur.format(openSum)}
+          </div>
+        </div>
       </section>
-    </main>
+
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+        <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
+          <span>Ausgaben im Verhältnis zu Einnahmen</span>
+          <span className="tabular-nums">{ratio}%</span>
+        </div>
+        <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-amber-400"
+            style={{ width: `${ratio}%` }}
+          />
+        </div>
+      </section>
+
+      <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+          <h2 className="text-sm font-semibold">Letzte Buchungen</h2>
+          <Link href="/immobilien/buchungen" className="text-xs text-emerald-400 hover:underline">
+            Alle anzeigen
+          </Link>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm tabular-nums">
+            <thead className="bg-slate-950/60 text-xs uppercase text-slate-400">
+              <tr>
+                <th className="px-5 py-3">Datum</th>
+                <th className="px-5 py-3">Beleg</th>
+                <th className="px-5 py-3">Kategorie</th>
+                <th className="px-5 py-3 text-right">Betrag</th>
+                <th className="px-5 py-3">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/80">
+              {rows.slice(0, 6).map((r) => {
+                const amt = r.entry_type === "Einnahme" ? num(r.income_eur) : num(r.expense_eur);
+                return (
+                  <tr key={r.id} className="hover:bg-slate-800/40">
+                    <td className="px-5 py-3 whitespace-nowrap">{r.booking_date}</td>
+                    <td className="px-5 py-3">{r.doc_ref}</td>
+                    <td className="px-5 py-3 text-slate-300">{r.category}</td>
+                    <td
+                      className={`px-5 py-3 text-right font-medium whitespace-nowrap ${
+                        r.entry_type === "Einnahme" ? "text-emerald-400" : "text-rose-400"
+                      }`}
+                    >
+                      {r.entry_type === "Einnahme" ? "+" : "-"}
+                      {eur.format(amt)}
+                    </td>
+                    <td className="px-5 py-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs ${
+                          r.status === "Bezahlt"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-amber-500/15 text-amber-300"
+                        }`}
+                      >
+                        {r.status}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-5 py-8 text-center text-slate-400">
+                    Noch keine Einträge vorhanden.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   );
 }

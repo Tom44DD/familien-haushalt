@@ -25,12 +25,15 @@ export function StreakPauseModal({
   const todayKey = getBerlinTodayKey();
   const [reason, setReason] = useState(() => initialReason.trim() || "Urlaub");
   const [until, setUntil] = useState(() => initialUntil.trim());
+  const [prevOpen, setPrevOpen] = useState(open);
 
-  useEffect(() => {
-    if (!open) return;
+  if (open && !prevOpen) {
+    setPrevOpen(true);
     setReason(initialReason.trim() || "Urlaub");
     setUntil(initialUntil.trim());
-  }, [open, initialReason, initialUntil]);
+  } else if (!open && prevOpen) {
+    setPrevOpen(false);
+  }
 
   useEffect(() => {
     if (!open) return;

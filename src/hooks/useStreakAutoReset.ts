@@ -7,7 +7,6 @@ import { getBerlinTodayKey, isPauseActive } from "@/lib/streakPause";
 import {
   collectExpiredPauseTargets,
   type GoalWithPause,
-  type TaskWithPause,
 } from "@/lib/streakPauseState";
 import {
   getCadencePeriodKey,

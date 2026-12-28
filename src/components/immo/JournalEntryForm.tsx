@@ -1,0 +1,239 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+
+const CATEGORIES = [
+  "Kaltmiete / WG",
+  "Nebenkostenvorauszahlung",
+  "Hausgeld",
+  "Instandhaltung",
+  "Versicherung",
+  "Steuer / Buchhaltung",
+  "Sonstiges",
+];
+
+const UNITS = [
+  "WE 14 Gesamt",
+  "WG-Zimmer 1",
+  "WG-Zimmer 2",
+  "Kellerabteil",
+];
+
+export function JournalEntryForm() {
+  const router = useRouter();
+  const [entryType, setEntryType] = useState<"Einnahme" | "Ausgabe">("Einnahme");
+  const [bookingDate, setBookingDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [docRef, setDocRef] = useState("");
+  const [category, setCategory] = useState(CATEGORIES[0]);
+  const [unit, setUnit] = useState(UNITS[0]);
+  const [amount, setAmount] = useState("");
+  const [allocatable, setAllocatable] = useState(false);
+  const [status, setStatus] = useState<"Bezahlt" | "Offen">("Bezahlt");
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+
+    const numericAmount = Number(amount.replace(",", "."));
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setError("Bitte einen Betrag größer als 0 € eingeben.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const trimmedNote = note.trim();
+      const payload = {
+        bookingDate,
+        docRef: docRef.trim() || "OHNE-BELEG",
+        entryType,
+        category,
+        unit: unit.trim() || "WE 14 Gesamt",
+        amountEur: numericAmount,
+        allocatable,
+        status,
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+      };
+
+      const res = await fetch("/api/immo/journal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setError(
+          typeof body.error === "string"
+            ? body.error
+            : `Speichern fehlgeschlagen (${res.status}).`
+        );
+        return;
+      }
+
+      router.push("/immobilien/buchungen");
+      router.refresh();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="grid gap-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-6 md:grid-cols-2"
+    >
+      <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-1">
+          {(["Einnahme", "Ausgabe"] as const).map((type) => (
+            <button
+              key={type}
+              type="button"
+              onClick={() => setEntryType(type)}
+              className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${
+                entryType === type
+                  ? type === "Einnahme"
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-rose-500/20 text-rose-300"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              {type}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs text-slate-400">
+          Direkt-Buchung in <code className="text-slate-200">immo.journal_entries</code>
+        </span>
+      </div>
+
+      <label className="space-y-1.5 text-sm">
+        <span className="text-slate-300">Buchungsdatum</span>
+        <input
+          type="date"
+          required
+          value={bookingDate}
+          onChange={(e) => setBookingDate(e.target.value)}
+          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </label>
+
+      <label className="space-y-1.5 text-sm">
+        <span className="text-slate-300">Belegnummer / Referenz</span>
+        <input
+          type="text"
+          value={docRef}
+          onChange={(e) => setDocRef(e.target.value)}
+          placeholder="z. B. MIETE-2026-12 oder RE-409"
+          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </label>
+
+      <label className="space-y-1.5 text-sm">
+        <span className="text-slate-300">Kategorie</span>
+        <select
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          {CATEGORIES.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="space-y-1.5 text-sm">
+        <span className="text-slate-300">Einheit</span>
+        <select
+          value={unit}
+          onChange={(e) => setUnit(e.target.value)}
+          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          {UNITS.map((u) => (
+            <option key={u} value={u}>
+              {u}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="space-y-1.5 text-sm">
+        <span className="text-slate-300">Betrag (€)</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          required
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          placeholder="0,00"
+          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 tabular-nums"
+        />
+      </label>
+
+      <label className="space-y-1.5 text-sm">
+        <span className="text-slate-300">Status</span>
+        <select
+          value={status}
+          onChange={(e) => setStatus(e.target.value as "Bezahlt" | "Offen")}
+          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          <option value="Bezahlt">Bezahlt</option>
+          <option value="Offen">Offen</option>
+        </select>
+      </label>
+
+      <label className="space-y-1.5 text-sm md:col-span-2">
+        <span className="text-slate-300">Notiz (optional)</span>
+        <input
+          type="text"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          maxLength={500}
+          placeholder="z. B. Abschlag Hausverwaltung oder Mieter-Hinweis"
+          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </label>
+
+      <label className="md:col-span-2 flex items-center gap-2.5 text-sm text-slate-300">
+        <input
+          type="checkbox"
+          checked={allocatable}
+          onChange={(e) => setAllocatable(e.target.checked)}
+          className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500"
+        />
+        <span>Umlagefähig auf Nebenkostenabrechnung</span>
+      </label>
+
+      {error && (
+        <p className="md:col-span-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300">
+          {error}
+        </p>
+      )}
+
+      <div className="md:col-span-2 flex items-center justify-end gap-3 pt-2">
+        <button
+          type="button"
+          onClick={() => router.back()}
+          className="rounded-xl border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800"
+        >
+          Abbrechen
+        </button>
+        <button
+          type="submit"
+          disabled={saving}
+          className="rounded-xl bg-emerald-500 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+        >
+          {saving ? "Speichert…" : "Buchung speichern"}
+        </button>
+      </div>
+    </form>
+  );
+}

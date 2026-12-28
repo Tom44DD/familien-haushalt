@@ -42,7 +42,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const parsed = CreateImmoEntrySchema.safeParse(await req.json());
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object") {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  const parsed = CreateImmoEntrySchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
@@ -56,15 +61,15 @@ export async function POST(req: Request) {
     .insert({
       owner_user_id: session.userId,
       booking_date: d.bookingDate,
-      doc_ref: d.docRef,
+      doc_ref: d.docRef.trim(),
       entry_type: d.entryType,
-      category: d.category,
-      unit: d.unit,
+      category: d.category.trim(),
+      unit: d.unit.trim(),
       income_eur: d.entryType === "Einnahme" ? d.amountEur : 0,
       expense_eur: d.entryType === "Ausgabe" ? d.amountEur : 0,
       allocatable: d.allocatable,
       status: d.status,
-      note: d.note ?? null,
+      note: d.note?.trim() ? d.note.trim() : null,
     })
     .select()
     .single();

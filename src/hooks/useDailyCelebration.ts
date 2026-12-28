@@ -11,7 +11,7 @@ interface UseDailyCelebrationParams {
   childId: string;
   childName: string;
   completedCount: number;
-  resetKeyRef?: React.MutableRefObject<string | null>;
+  resetSignal?: number;
 }
 
 export function useDailyCelebration({
@@ -22,17 +22,18 @@ export function useDailyCelebration({
   childId,
   childName,
   completedCount,
-  resetKeyRef,
+  resetSignal = 0,
 }: UseDailyCelebrationParams) {
   const [celebrationState, setCelebrationState] = useState<{
     key: string | null;
     open: boolean;
   }>({ key: null, open: false });
 
-  const internalKeyRef = useRef<string | null>(null);
-  const celebrationKeyRef = resetKeyRef ?? internalKeyRef;
-  const dismissedKeysRef = useRef<Set<string>>(new Set());
+  const [dismissedKeys, setDismissedKeys] = useState<string[]>([]);
+  const [acknowledgedKeys, setAcknowledgedKeys] = useState<string[]>([]);
   const prevEligibleRef = useRef(false);
+  const prevResetSignalRef = useRef(resetSignal);
+  const notifiedKeyRef = useRef<string | null>(null);
 
   const todayKey = getBerlinTodayKey();
   const storageKey = `household:mia-daily-celebrated:${todayKey}`;
@@ -46,16 +47,19 @@ export function useDailyCelebration({
     const wasEligible = prevEligibleRef.current;
     prevEligibleRef.current = isEligible;
 
+    const resetTriggered = prevResetSignalRef.current !== resetSignal;
+    prevResetSignalRef.current = resetSignal;
+
+    if (resetTriggered) {
+      queueMicrotask(() => {
+        setCelebrationState({ key: null, open: false });
+        setDismissedKeys([]);
+        setAcknowledgedKeys([]);
+        notifiedKeyRef.current = null;
+      });
+    }
+
     if (!isEligible || typeof window === "undefined") return;
-
-    // Erneuter Übergang von false -> true erlaubt erneutes Anzeigen in der Session
-    if (!wasEligible) {
-      dismissedKeysRef.current.delete(storageKey);
-    }
-
-    if (dismissedKeysRef.current.has(storageKey)) {
-      return;
-    }
 
     let storedDone = false;
     try {
@@ -64,11 +68,26 @@ export function useDailyCelebration({
       storedDone = false;
     }
 
-    if (storedDone && celebrationKeyRef.current !== storageKey && !wasEligible) {
+    const isDismissedInState = dismissedKeys.includes(storageKey);
+
+    if (!wasEligible && isDismissedInState) {
+      queueMicrotask(() => {
+        setDismissedKeys((prev) => prev.filter((key) => key !== storageKey));
+      });
       return;
     }
 
-    celebrationKeyRef.current = storageKey;
+    if (isDismissedInState) {
+      return;
+    }
+
+    if (
+      storedDone &&
+      !acknowledgedKeys.includes(storageKey) &&
+      !wasEligible
+    ) {
+      return;
+    }
 
     const timer = window.setTimeout(() => {
       setCelebrationState((prev) =>
@@ -80,9 +99,11 @@ export function useDailyCelebration({
 
     if (
       !storedDone &&
+      notifiedKeyRef.current !== storageKey &&
       "Notification" in window &&
       Notification.permission === "granted"
     ) {
+      notifiedKeyRef.current = storageKey;
       try {
         new Notification(`Glückwunsch, ${childName}!`, {
           body: `Toll gemacht – alle ${completedCount} täglichen Aufgaben für heute sind erledigt.`,
@@ -98,12 +119,18 @@ export function useDailyCelebration({
     storageKey,
     childName,
     completedCount,
-    celebrationKeyRef,
+    dismissedKeys,
+    acknowledgedKeys,
+    resetSignal,
   ]);
 
   const closeCelebration = () => {
-    dismissedKeysRef.current.add(storageKey);
-    celebrationKeyRef.current = storageKey;
+    setDismissedKeys((prev) =>
+      prev.includes(storageKey) ? prev : [...prev, storageKey]
+    );
+    setAcknowledgedKeys((prev) =>
+      prev.includes(storageKey) ? prev : [...prev, storageKey]
+    );
     if (typeof window !== "undefined") {
       try {
         window.localStorage.setItem(storageKey, "1");
@@ -116,7 +143,7 @@ export function useDailyCelebration({
 
   const showCelebration =
     isEligible &&
-    !dismissedKeysRef.current.has(storageKey) &&
+    !dismissedKeys.includes(storageKey) &&
     celebrationState.key === storageKey &&
     celebrationState.open;
 

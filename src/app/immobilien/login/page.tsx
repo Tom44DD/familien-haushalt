@@ -18,6 +18,18 @@ function getBrowserSupabase() {
   return createBrowserClient(url, anonKey);
 }
 
+function getInitialUrlError(): string | null {
+  if (typeof window === "undefined") return null;
+  const urlError = new URLSearchParams(window.location.search).get("error");
+  if (urlError === "auth_config") {
+    return "Auth-Konfiguration unvollständig (Code oder Supabase-Env fehlt).";
+  }
+  if (urlError === "exchange_failed") {
+    return "Login-Link konnte nicht in eine Session getauscht werden. Bitte erneut anfordern.";
+  }
+  return null;
+}
+
 export default function ImmobilienLoginPage() {
   const router = useRouter();
   const supabase = useMemo(() => getBrowserSupabase(), []);
@@ -26,18 +38,10 @@ export default function ImmobilienLoginPage() {
   const [mode, setMode] = useState<"password" | "magic">("password");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(getInitialUrlError);
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const urlError = params.get("error");
-    if (urlError === "auth_config") {
-      setError("Auth-Konfiguration unvollständig (Code oder Supabase-Env fehlt).");
-    } else if (urlError === "exchange_failed") {
-      setError("Login-Link konnte nicht in eine Session getauscht werden. Bitte erneut anfordern.");
-    }
-
     if (!supabase) return;
 
     supabase.auth.getUser().then(({ data }) => {
@@ -59,7 +63,9 @@ export default function ImmobilienLoginPage() {
     setMessage(null);
 
     if (!supabase) {
-      setError("Supabase-Client ist nicht konfiguriert (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY).");
+      setError(
+        "Supabase-Client ist nicht konfiguriert (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)."
+      );
       return;
     }
 
@@ -87,7 +93,9 @@ export default function ImmobilienLoginPage() {
         }
 
         if (!data.user?.email_confirmed_at) {
-          setError("E-Mail ist noch nicht bestätigt. Bitte Bestätigungslink im Postfach öffnen.");
+          setError(
+            "E-Mail ist noch nicht bestätigt. Bitte Bestätigungslink im Postfach öffnen."
+          );
           return;
         }
 
@@ -130,9 +138,10 @@ export default function ImmobilienLoginPage() {
     setLoading(true);
     try {
       const redirectTo = `${window.location.origin}/auth/callback?next=/immobilien/login`;
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo,
-      });
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(
+        cleanEmail,
+        { redirectTo }
+      );
 
       if (resetError) {
         setError(resetError.message);
@@ -154,17 +163,17 @@ export default function ImmobilienLoginPage() {
   }
 
   return (
-    <main className="mx-auto flex min-h-[70vh] max-w-md flex-col justify-center p-6">
-      <div className="space-y-4 rounded-lg border p-6">
+    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center bg-slate-950 p-6 text-slate-100">
+      <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
         <div className="space-y-1">
           <h1 className="text-xl font-semibold">Immobilien-Login</h1>
-          <p className="text-sm text-neutral-500">
+          <p className="text-sm text-slate-400">
             Nur für den verifizierten Eigentümer-Account (Warthaer Str. 14, WE 14).
           </p>
         </div>
 
         {currentUserEmail && (
-          <div className="flex items-center justify-between rounded border bg-neutral-900 px-3 py-2 text-xs text-white">
+          <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
             <span>Aktive Session: {currentUserEmail}</span>
             <div className="flex gap-3">
               <button
@@ -188,8 +197,10 @@ export default function ImmobilienLoginPage() {
           <button
             type="button"
             onClick={() => setMode("password")}
-            className={`rounded border px-3 py-1.5 ${
-              mode === "password" ? "font-semibold" : "opacity-60"
+            className={`rounded-xl border px-3 py-1.5 ${
+              mode === "password"
+                ? "border-emerald-500/50 bg-emerald-500/15 font-semibold text-emerald-300"
+                : "border-slate-800 text-slate-400 hover:text-white"
             }`}
           >
             Passwort
@@ -197,8 +208,10 @@ export default function ImmobilienLoginPage() {
           <button
             type="button"
             onClick={() => setMode("magic")}
-            className={`rounded border px-3 py-1.5 ${
-              mode === "magic" ? "font-semibold" : "opacity-60"
+            className={`rounded-xl border px-3 py-1.5 ${
+              mode === "magic"
+                ? "border-emerald-500/50 bg-emerald-500/15 font-semibold text-emerald-300"
+                : "border-slate-800 text-slate-400 hover:text-white"
             }`}
           >
             Magic Link
@@ -207,24 +220,24 @@ export default function ImmobilienLoginPage() {
 
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="space-y-1">
-            <label className="block text-sm" htmlFor="immo-email">
+            <label className="block text-sm text-slate-300" htmlFor="immo-email">
               Echte E-Mail-Adresse
             </label>
             <input
               id="immo-email"
               type="email"
               required
-              autoComplete="off"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@domain.de"
-              className="w-full rounded border px-3 py-2 text-sm"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
             />
           </div>
 
           {mode === "password" && (
             <div className="space-y-1">
-              <label className="block text-sm" htmlFor="immo-password">
+              <label className="block text-sm text-slate-300" htmlFor="immo-password">
                 Passwort
               </label>
               <input
@@ -234,20 +247,32 @@ export default function ImmobilienLoginPage() {
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded border px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
               />
             </div>
           )}
 
-          {error && <p className="text-sm text-red-600">{error}</p>}
-          {message && <p className="text-sm text-emerald-700">{message}</p>}
+          {error && (
+            <p className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+              {error}
+            </p>
+          )}
+          {message && (
+            <p className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-300">
+              {message}
+            </p>
+          )}
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+            className="w-full rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
           >
-            {loading ? "Bitte warten…" : mode === "password" ? "Einloggen" : "Magic Link senden"}
+            {loading
+              ? "Bitte warten…"
+              : mode === "password"
+                ? "Einloggen"
+                : "Magic Link senden"}
           </button>
         </form>
 
@@ -256,7 +281,7 @@ export default function ImmobilienLoginPage() {
             type="button"
             onClick={handleResetPassword}
             disabled={loading}
-            className="text-xs underline opacity-80"
+            className="text-xs text-slate-400 underline hover:text-slate-200"
           >
             Passwort vergessen / setzen
           </button>

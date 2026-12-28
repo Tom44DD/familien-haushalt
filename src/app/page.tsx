@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
@@ -134,8 +134,8 @@ export default function HomePage() {
   const [filterCadence, setFilterCadence] = useState<Cadence | "all">("all");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [celebrationResetSignal, setCelebrationResetSignal] = useState(0);
   const autoResetSignatureRef = useRef<string | null>(null);
-  const dailyCelebrationKeyRef = useRef<string | null>(null);
 
   const sessionKey = auth.session?.user?.id ?? null;
   const stateWithPause = state as typeof state & {
@@ -218,7 +218,7 @@ export default function HomePage() {
   const { miaDailyTasks, miaSkippedTodayCount } = useMemo(() => {
     const todayKey = getBerlinTodayKey();
     const now = new Date();
-    let skippedCount = 0;
+    const globalPaused = Boolean(stateWithPause.streakPaused);
 
     const tasks = state.tasks.filter((t) => {
       const isForChild = t.assigneeId === childId || t.assigneeId === "any";
@@ -227,7 +227,7 @@ export default function HomePage() {
       if (
         isTaskStreakPausedNow(
           t,
-          Boolean(stateWithPause.streakPaused),
+          globalPaused,
           globalPausedUntil,
           streakGoalsWithPause,
           todayKey
@@ -237,22 +237,42 @@ export default function HomePage() {
       }
 
       if (t.cadence === "daily") {
-        if (t.skippedDate === todayKey) {
-          skippedCount += 1;
-          return false;
-        }
-        return true;
+        return t.skippedDate !== todayKey;
       }
       if (t.cadence === "custom") {
         if (!isCustomTaskDueOnDate(t, now)) return false;
-        if (t.skippedDate === todayKey) {
-          skippedCount += 1;
-          return false;
-        }
-        return true;
+        return t.skippedDate !== todayKey;
       }
       return isDueOnceTodayOrOverdue(t, todayKey);
     });
+
+    const skippedCount = state.tasks.reduce((acc, t) => {
+      const isForChild = t.assigneeId === childId || t.assigneeId === "any";
+      if (!isForChild) return acc;
+      if (isApprovedTaskHiddenUntilNextCycle(t, now)) return acc;
+      if (
+        isTaskStreakPausedNow(
+          t,
+          globalPaused,
+          globalPausedUntil,
+          streakGoalsWithPause,
+          todayKey
+        )
+      ) {
+        return acc;
+      }
+      if (t.cadence === "daily" && t.skippedDate === todayKey) {
+        return acc + 1;
+      }
+      if (
+        t.cadence === "custom" &&
+        isCustomTaskDueOnDate(t, now) &&
+        t.skippedDate === todayKey
+      ) {
+        return acc + 1;
+      }
+      return acc;
+    }, 0);
 
     return { miaDailyTasks: tasks, miaSkippedTodayCount: skippedCount };
   }, [
@@ -277,7 +297,7 @@ export default function HomePage() {
     childId,
     childName: childMember?.name ?? "Mia",
     completedCount: miaDailyTasks.length,
-    resetKeyRef: dailyCelebrationKeyRef,
+    resetSignal: celebrationResetSignal,
   });
 
   const headerMembers = useMemo(() => {
@@ -400,7 +420,7 @@ export default function HomePage() {
 
   function handleSignOut() {
     autoResetSignatureRef.current = null;
-    dailyCelebrationKeyRef.current = null;
+    setCelebrationResetSignal((n) => n + 1);
     setEditingTaskId(null);
     setResetNotice(null);
     closeDailyCelebration();
