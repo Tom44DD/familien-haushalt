@@ -89,7 +89,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     setBusyId(row.id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/immo/journal/${row.id}`, {
+      const res = await fetch(`/api/immo/journal/${encodeURIComponent(row.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: nextStatus }),
@@ -112,14 +112,16 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     setBusyId(id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/immo/journal/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/immo/journal/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         setFeedback(body.error ?? `Löschen fehlgeschlagen (${res.status}).`);
         return;
       }
       setRows((prev) => prev.filter((r) => r.id !== id));
-      setConfirmId(null);
+      setConfirmId((prev) => (prev === id ? null : prev));
       router.refresh();
     } finally {
       setBusyId(null);
@@ -130,7 +132,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     setBusyId(row.id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/immo/journal/${row.id}/receipt`);
+      const res = await fetch(`/api/immo/journal/${encodeURIComponent(row.id)}/receipt`);
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.url) {
         setFeedback(body.error ?? `Beleg konnte nicht geladen werden (${res.status}).`);
@@ -170,7 +172,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       const formData = new FormData();
       formData.append("file", file);
 
-      const res = await fetch(`/api/immo/journal/${targetId}/receipt`, {
+      const res = await fetch(`/api/immo/journal/${encodeURIComponent(targetId)}/receipt`, {
         method: "POST",
         body: formData,
       });
@@ -204,7 +206,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     setBusyId(id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/immo/journal/${id}/receipt`, {
+      const res = await fetch(`/api/immo/journal/${encodeURIComponent(id)}/receipt`, {
         method: "DELETE",
       });
       if (!res.ok) {
@@ -333,13 +335,15 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
           <table className="w-full text-left text-sm tabular-nums">
             <thead className="border-b border-[#242E42] bg-[#171E2E] text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               <tr>
-                <th className="px-4 py-3">Datum</th>
-                <th className="px-4 py-3">Beleg</th>
-                <th className="px-4 py-3">Kategorie</th>
-                <th className="px-4 py-3">Einheit</th>
-                <th className="px-4 py-3 text-right">Betrag</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Aktionen</th>
+                <th className="px-3 py-3 whitespace-nowrap">Datum</th>
+                <th className="px-3 py-3">Beleg</th>
+                <th className="px-3 py-3">Kategorie</th>
+                <th className="px-3 py-3">Einheit</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Betrag</th>
+                <th className="px-3 py-3 whitespace-nowrap">Status</th>
+                <th className="sticky right-0 bg-[#171E2E] px-3 py-3 text-right whitespace-nowrap shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.65)]">
+                  Aktionen
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1D2536]">
@@ -353,14 +357,18 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                 const hasReceipt = Boolean(row.receipt_path || row.receipt_name);
 
                 return (
-                  <tr key={row.id} className="transition hover:bg-[#171E2E]/75">
-                    <td className="px-4 py-3 whitespace-nowrap text-slate-300">
+                  <tr key={row.id} className="group transition hover:bg-[#171E2E]/75">
+                    <td className="px-3 py-3 whitespace-nowrap text-slate-300">
                       {row.booking_date}
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="font-semibold text-slate-100">{row.doc_ref}</div>
+                    <td className="max-w-[260px] px-3 py-3">
+                      <div className="truncate font-semibold text-slate-100" title={row.doc_ref}>
+                        {row.doc_ref}
+                      </div>
                       {row.note && (
-                        <div className="text-xs text-slate-400">{row.note}</div>
+                        <div className="line-clamp-2 text-xs text-slate-400" title={row.note}>
+                          {row.note}
+                        </div>
                       )}
                       {hasReceipt && (
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
@@ -368,7 +376,8 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleOpenReceipt(row)}
-                            className="font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
+                            className="max-w-[180px] truncate font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
+                            title={row.receipt_name ?? "Beleg öffnen"}
                           >
                             {row.receipt_name ?? "Beleg öffnen"}
                           </button>
@@ -383,17 +392,19 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-300">
-                      {row.category}
-                      {row.allocatable && (
-                        <span className="ml-2 rounded-full border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                          umlagefähig
-                        </span>
-                      )}
+                    <td className="px-3 py-3 text-slate-300">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{row.category}</span>
+                        {row.allocatable && (
+                          <span className="rounded-full border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                            umlagefähig
+                          </span>
+                        )}
+                      </div>
                     </td>
-                    <td className="px-4 py-3 text-slate-400">{row.unit ?? "WE 14 Gesamt"}</td>
+                    <td className="px-3 py-3 text-slate-400">{row.unit ?? "WE 14 Gesamt"}</td>
                     <td
-                      className={`px-4 py-3 text-right font-semibold whitespace-nowrap ${
+                      className={`px-3 py-3 text-right font-semibold whitespace-nowrap ${
                         row.entry_type === "Einnahme"
                           ? "text-emerald-400"
                           : "text-red-400"
@@ -402,7 +413,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                       {row.entry_type === "Einnahme" ? "+" : "-"}
                       {eur.format(amt)}
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <button
                         type="button"
                         disabled={isBusy}
@@ -417,7 +428,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                         {row.status}
                       </button>
                     </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <td className="sticky right-0 bg-[#111622] px-3 py-3 text-right whitespace-nowrap shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.65)] group-hover:bg-[#171E2E]">
                       {isConfirming ? (
                         <div className="inline-flex items-center gap-1.5">
                           <button
@@ -451,6 +462,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                             type="button"
                             disabled={isBusy}
                             onClick={() => setConfirmId(row.id)}
+                            aria-label={`Buchung ${row.doc_ref} löschen`}
                             className="rounded-lg border border-red-500/35 px-2.5 py-1 text-xs font-medium text-red-300 transition hover:bg-red-950/60 disabled:opacity-50"
                           >
                             Löschen

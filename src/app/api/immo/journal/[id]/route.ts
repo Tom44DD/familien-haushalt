@@ -1,3 +1,4 @@
+// src/app/api/immo/journal/[id]/route.ts
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
@@ -92,20 +93,24 @@ export async function DELETE(
     }
   }
 
-  const { error, count } = await supabase
+  const { data: deletedRows, error } = await supabase
     .schema("immo")
     .from("journal_entries")
-    .delete({ count: "exact" })
+    .delete()
     .eq("id", id)
-    .eq("owner_user_id", session.userId);
+    .eq("owner_user_id", session.userId)
+    .select("id");
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  if (!count) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!deletedRows || deletedRows.length === 0) {
+    return NextResponse.json(
+      { error: "Eintrag konnte nicht gelöscht werden (kein Datensatz entfernt)." },
+      { status: 404 }
+    );
   }
 
-  return NextResponse.json({ deleted: true, id });
+  return NextResponse.json({ deleted: true, id: deletedRows[0].id });
 }

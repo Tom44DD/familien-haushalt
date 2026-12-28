@@ -1,18 +1,26 @@
+import { redirect } from "next/navigation";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
 import { getSupabaseServer } from "@/lib/supabase";
-import { JournalTableClient, type ImmoJournalRow } from "@/components/immo/JournalTableClient";
+import {
+  JournalTableClient,
+  type ImmoJournalRow,
+} from "@/components/immo/JournalTableClient";
 
 export const dynamic = "force-dynamic";
 
 export default async function BuchungenPage() {
   const session = await getVerifiedImmoSession();
+  if (!session) {
+    redirect("/immobilien/login");
+  }
+
   const supabase = getSupabaseServer();
 
   const { data, error } = await supabase
     .schema("immo")
     .from("journal_entries")
     .select("*")
-    .eq("owner_user_id", session!.userId)
+    .eq("owner_user_id", session.userId)
     .order("booking_date", { ascending: false });
 
   if (error) throw new Error(error.message);
@@ -25,7 +33,14 @@ export default async function BuchungenPage() {
           Vollständiges Journal für Warthaer Str. 14, WE 14 inklusive WG- und Umlage-Kennzeichen.
         </p>
       </div>
-      <JournalTableClient initialRows={(data ?? []) as ImmoJournalRow[]} />
+      <JournalTableClient
+        key={(data ?? [])
+          .map((r: { id: string; status?: string; receipt_path?: string | null }) =>
+            `${r.id}:${r.status ?? ""}:${r.receipt_path ?? ""}`
+          )
+          .join("|")}
+        initialRows={(data ?? []) as ImmoJournalRow[]}
+      />
     </section>
   );
 }

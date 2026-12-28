@@ -30,6 +30,16 @@ function toCents(amount: number): number {
   return Math.round(amount * 100);
 }
 
+function isBufferEntry(row: DbRow): boolean {
+  const note = (row.note ?? "").toLowerCase();
+  const category = (row.category ?? "").toLowerCase();
+  return (
+    note.includes("[puffer]") ||
+    note.includes("puffer für kleinstausgaben") ||
+    category.includes("puffer")
+  );
+}
+
 export default async function AuswertungPage() {
   const session = await getVerifiedImmoSession();
   if (!session) {
@@ -53,24 +63,39 @@ export default async function AuswertungPage() {
   if (error) throw new Error(error.message);
 
   const rows = (data ?? []) as DbRow[];
+  const bufferRows = rows.filter(isBufferEntry);
+  const operatingRows = rows.filter((r) => !isBufferEntry(r));
+
+  const bufferExpenseEur = bufferRows.reduce(
+    (sum, r) => sum + toNum(r.expense_eur),
+    0
+  );
 
   const byCategory = new Map<
     string,
-    { income: number; expense: number; allocatableExpense: number }
+    {
+      income: number;
+      expense: number;
+      allocatableExpense: number;
+      isBuffer: boolean;
+    }
   >();
 
   for (const r of rows) {
-    const cur = byCategory.get(r.category) ?? {
+    const buffer = isBufferEntry(r);
+    const key = buffer ? `${r.category} (Puffer/Rücklage)` : r.category;
+    const cur = byCategory.get(key) ?? {
       income: 0,
       expense: 0,
       allocatableExpense: 0,
+      isBuffer: buffer,
     };
     const inc = toNum(r.income_eur);
     const exp = toNum(r.expense_eur);
     cur.income += inc;
     cur.expense += exp;
     if (r.allocatable) cur.allocatableExpense += exp;
-    byCategory.set(r.category, cur);
+    byCategory.set(key, cur);
   }
 
   const entries = [...byCategory.entries()].sort(
@@ -81,7 +106,7 @@ export default async function AuswertungPage() {
     ...entries.map(([, v]) => Math.max(v.income, v.expense))
   );
 
-  const comparisonRows: ImmoJournalRow[] = rows.map((r) => {
+  const comparisonRows: ImmoJournalRow[] = operatingRows.map((r) => {
     const isIncome = r.entry_type === "Einnahme";
     const amountCents = isIncome
       ? toCents(toNum(r.income_eur))
@@ -117,6 +142,19 @@ export default async function AuswertungPage() {
         </div>
       </div>
 
+      {bufferRows.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-xs text-amber-200 tabular-nums">
+          <span>
+            Einmalige Puffer-/Rücklagenbuchungen ({bufferRows.length}) sind aus dem
+            laufenden Eigenbeitrag ausgeklammert, bleiben aber in der Kategorieübersicht
+            und im Export sichtbar.
+          </span>
+          <span className="font-semibold">
+            Puffer gesamt: -{eur.format(bufferExpenseEur)}
+          </span>
+        </div>
+      )}
+
       <ImmoComparisonClient rows={comparisonRows} loanSchedules={loanSchedules} />
 
       <LoanScheduleManager initialSchedules={loanSchedules} />
@@ -129,10 +167,21 @@ export default async function AuswertungPage() {
         {entries.map(([category, v]) => (
           <div
             key={category}
-            className="space-y-3 rounded-3xl border border-[#242E42] bg-[#111622] p-5"
+            className={`space-y-3 rounded-3xl border p-5 ${
+              v.isBuffer
+                ? "border-amber-400/35 bg-[#161518]"
+                : "border-[#242E42] bg-[#111622]"
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <span className="font-semibold text-slate-100">{category}</span>
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-100">{category}</span>
+                {v.isBuffer && (
+                  <span className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                    Rücklage / nicht im Eigenbeitrag
+                  </span>
+                )}
+              </div>
               <div className="flex flex-wrap gap-4 tabular-nums">
                 <span className="font-medium text-emerald-400">
                   +{eur.format(v.income)}

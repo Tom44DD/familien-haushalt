@@ -1,5 +1,8 @@
 import type { ImmoJournalRow } from "@/lib/immoExport";
-import { getLoanPaymentCentsForMonth, type LoanSchedule } from "@/lib/immoLoanSchedules";
+import {
+  getLoanPaymentCentsForMonth,
+  type LoanSchedule,
+} from "@/lib/immoLoanSchedules";
 
 export type MonthlySummary = {
   month: string; // YYYY-MM
@@ -40,6 +43,18 @@ export type ContributionSnapshot = {
 
 export interface AnalyticsOptions {
   loanSchedules?: LoanSchedule[];
+  /** Optional: Puffer-/Rücklagenbuchungen aus dem Eigenbeitrag ausklammern */
+  excludeBufferFromContribution?: boolean;
+}
+
+function isBufferRow(row: ImmoJournalRow): boolean {
+  const note = (row.notes ?? "").toLowerCase();
+  const category = (row.category ?? "").toLowerCase();
+  return (
+    note.includes("[puffer]") ||
+    note.includes("puffer für kleinstausgaben") ||
+    category.includes("puffer")
+  );
 }
 
 export function groupByMonth(
@@ -48,6 +63,7 @@ export function groupByMonth(
   options: AnalyticsOptions = {}
 ): MonthlySummary[] {
   const schedules = options.loanSchedules ?? [];
+  const excludeBuffer = options.excludeBufferFromContribution ?? false;
   const map = new Map<string, MonthlySummary>();
 
   for (const row of rows) {
@@ -68,10 +84,14 @@ export function groupByMonth(
     };
 
     const absAmount = Math.abs(row.amount_cents);
+    const isBuffer = excludeBuffer && isBufferRow(row);
+
     if (row.entry_type === "income") {
       current.incomeCents += absAmount;
     } else {
-      current.expenseCents += absAmount;
+      if (!isBuffer) {
+        current.expenseCents += absAmount;
+      }
       if (row.allocatable) {
         current.allocatableExpenseCents += absAmount;
       }
@@ -142,7 +162,10 @@ export function computeContributionSnapshot(
 ): ContributionSnapshot {
   const allMonths = groupByMonth(rows, undefined, options);
   const yearMonths = allMonths.filter((m) => m.month.startsWith(`${selectedYear}-`));
-  const monthLoan = getLoanPaymentCentsForMonth(options.loanSchedules ?? [], referenceMonth);
+  const monthLoan = getLoanPaymentCentsForMonth(
+    options.loanSchedules ?? [],
+    referenceMonth
+  );
 
   const currentEntry =
     allMonths.find((m) => m.month === referenceMonth) ??

@@ -1,3 +1,4 @@
+// src/app/immobilien/layout.tsx
 import { redirect } from "next/navigation";
 import { ImmoNav } from "@/components/immo/ImmoNav";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";

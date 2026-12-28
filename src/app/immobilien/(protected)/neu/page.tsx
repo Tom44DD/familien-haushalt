@@ -1,4 +1,7 @@
+// src/app/immobilien/neu/page.tsx
 import { JournalEntryForm } from "@/components/immo/JournalEntryForm";
+
+export const dynamic = "force-dynamic";
 
 export default function NeueBuchungPage() {
   return (
