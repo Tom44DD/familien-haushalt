@@ -12,6 +12,7 @@ import type {
   RewardType,
   StreakGoal,
   StreakScheduleMode,
+  TaskRecurrence,
   TaskStreakConfig,
   TaskStatus,
   WishGoal,
@@ -33,6 +34,7 @@ export type TaskRow = {
   title: string;
   description: string;
   cadence: Cadence;
+  recurrence?: TaskRecurrence | null;
   due_date?: string | null;
   skipped_date?: string | null;
   skipped_dates?: string[] | null;
@@ -73,6 +75,10 @@ type StreakWithPause = TaskStreakConfig & {
   pausedUntil?: string;
 };
 
+type TemplateWithRecurrence = ChoreTemplate & {
+  recurrence?: TaskRecurrence;
+};
+
 export function normalizeRedemptionStatus(value: unknown): RedemptionStatus {
   if (value === "fulfilled" || value === "rejected") return value;
   return "requested";
@@ -97,6 +103,37 @@ export function normalizeScheduleMode(
 ): StreakScheduleMode | undefined {
   if (value === "weekdays" || value === "daily") return value;
   return undefined;
+}
+
+function normalizeDateKey(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return match ? match[1] : undefined;
+}
+
+export function normalizeTaskRecurrence(
+  value: unknown,
+  fallbackDateKey?: string
+): TaskRecurrence | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const r = value as Record<string, unknown>;
+  const unit: TaskRecurrence["unit"] = r.unit === "weeks" ? "weeks" : "days";
+  const rawInterval = Math.round(Number(r.interval));
+  const interval = Number.isFinite(rawInterval)
+    ? Math.min(365, Math.max(1, rawInterval))
+    : 2;
+  const anchorDate =
+    normalizeDateKey(r.anchorDate ?? r.anchor_date) ??
+    fallbackDateKey ??
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Berlin",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+
+  return { unit, interval, anchorDate };
 }
 
 function normalizeTaskStreak(value: unknown): StreakWithPause | undefined {
@@ -174,7 +211,7 @@ export function normalizeCustomTemplates(
       (tpl): tpl is Record<string, unknown> =>
         Boolean(tpl && typeof tpl === "object")
     )
-    .map((tpl, idx): ChoreTemplate => {
+    .map((tpl, idx): TemplateWithRecurrence => {
       const rewardType: RewardType =
         tpl.rewardType === "money_eur" || tpl.rewardType === "both"
           ? tpl.rewardType
@@ -182,11 +219,16 @@ export function normalizeCustomTemplates(
       const cadence: Cadence =
         tpl.cadence === "once" ||
         tpl.cadence === "daily" ||
-        tpl.cadence === "monthly"
+        tpl.cadence === "monthly" ||
+        tpl.cadence === "custom"
           ? tpl.cadence
           : "weekly";
       const rawMin = Number(tpl.screenTimeMin);
       const rawEur = Number(tpl.moneyEur);
+      const recurrence =
+        cadence === "custom"
+          ? normalizeTaskRecurrence(tpl.recurrence)
+          : undefined;
 
       return {
         id:
@@ -198,6 +240,7 @@ export function normalizeCustomTemplates(
           typeof tpl.description === "string" ? tpl.description.trim() : "",
         area: normalizeTemplateArea(tpl.area),
         cadence,
+        ...(recurrence ? { recurrence } : {}),
         assigneeId:
           typeof tpl.assigneeId === "string" && tpl.assigneeId.trim()
             ? tpl.assigneeId
@@ -278,6 +321,25 @@ export function mapRowsToHouseholdState(params: {
         ? t.updated_at
         : fallbackIso;
 
+    const cadence: Cadence =
+      t.cadence === "once" ||
+      t.cadence === "daily" ||
+      t.cadence === "weekly" ||
+      t.cadence === "monthly" ||
+      t.cadence === "custom"
+        ? t.cadence
+        : "weekly";
+
+    const dueDate =
+      typeof t.due_date === "string" && t.due_date.trim()
+        ? t.due_date.trim()
+        : undefined;
+
+    const recurrence =
+      cadence === "custom"
+        ? normalizeTaskRecurrence(t.recurrence, dueDate)
+        : undefined;
+
     const skippedDate =
       typeof t.skipped_date === "string" && t.skipped_date.trim()
         ? t.skipped_date.trim()
@@ -291,10 +353,9 @@ export function mapRowsToHouseholdState(params: {
       id: t.id,
       title: t.title,
       description: t.description ?? "",
-      cadence: t.cadence,
-      ...(typeof t.due_date === "string" && t.due_date.trim()
-        ? { dueDate: t.due_date.trim() }
-        : {}),
+      cadence,
+      ...(recurrence ? { recurrence } : {}),
+      ...(dueDate ? { dueDate } : {}),
       ...(skippedDate ? { skippedDate } : {}),
       ...(skippedDates.length > 0 ? { skippedDates } : {}),
       assigneeId: t.assignee_id,
@@ -316,6 +377,7 @@ export function mapRowsToHouseholdState(params: {
     type: r.type,
     amount: Number(r.amount) || 0,
     status: normalizeRedemptionStatus(r.status),
+    rejection_reason: undefined,
     rejectionReason: r.rejection_reason ?? undefined,
     createdAt: r.created_at,
   }));

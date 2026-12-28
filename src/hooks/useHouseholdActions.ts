@@ -11,6 +11,7 @@ import type {
   RewardType,
   StreakGoal,
   StreakScheduleMode,
+  TaskRecurrence,
   TaskStreakConfig,
   WishGoal,
 } from "@/types/household";
@@ -608,20 +609,27 @@ export function useHouseholdActions({
   );
 
   const createTask = useCallback(
-    (input: CreateTaskInput & { streak?: TaskStreakConfig }) => {
+    (
+      input: CreateTaskInput & {
+        recurrence?: TaskRecurrence;
+        streak?: TaskStreakConfig;
+      }
+    ) => {
       if (!isParent) return;
       const now = new Date().toISOString();
       const parentAssignee = isParentAssigneeId(input.assigneeId, members);
-      const sanitizedInput: CreateTaskInput & { streak?: TaskStreakConfig } =
-        parentAssignee
-          ? {
-              ...input,
-              rewardType: "screen_time_min",
-              screenTimeMin: 0,
-              moneyEur: 0,
-              streak: undefined,
-            }
-          : input;
+      const sanitizedInput: CreateTaskInput & {
+        recurrence?: TaskRecurrence;
+        streak?: TaskStreakConfig;
+      } = parentAssignee
+        ? {
+            ...input,
+            rewardType: "screen_time_min",
+            screenTimeMin: 0,
+            moneyEur: 0,
+            streak: undefined,
+          }
+        : input;
 
       void (async () => {
         await commitState((prev) =>
@@ -653,7 +661,10 @@ export function useHouseholdActions({
 
   const applyTemplate = useCallback(
     (
-      template: ChoreTemplate & { dueDate?: string },
+      template: ChoreTemplate & {
+        dueDate?: string;
+        recurrence?: TaskRecurrence;
+      },
       dueDateOverride?: string
     ) => {
       if (!isParent) return;
@@ -679,6 +690,9 @@ export function useHouseholdActions({
           ? (dueDateOverride ?? template.dueDate)?.trim() || undefined
           : undefined;
 
+      const resolvedRecurrence =
+        template.cadence === "custom" ? template.recurrence : undefined;
+
       const now = new Date().toISOString();
       const shouldCreateGoal =
         !parentAssignee &&
@@ -695,6 +709,7 @@ export function useHouseholdActions({
               title: template.title,
               description: template.description,
               cadence: template.cadence,
+              ...(resolvedRecurrence ? { recurrence: resolvedRecurrence } : {}),
               dueDate: resolvedDueDate,
               assigneeId: template.assigneeId,
               rewardType: parentAssignee ? "screen_time_min" : template.rewardType,
@@ -807,6 +822,7 @@ export function useHouseholdActions({
         title: string;
         description: string;
         cadence: Cadence;
+        recurrence?: TaskRecurrence;
         dueDate?: string;
         assigneeId: string;
         rewardType: RewardType;
@@ -823,15 +839,21 @@ export function useHouseholdActions({
         patch.assigneeId !== "any" &&
         existingTask?.assigneeId !== patch.assigneeId;
       const parentAssignee = isParentAssigneeId(patch.assigneeId, members);
+      const normalizedRecurrence =
+        patch.cadence === "custom" ? patch.recurrence : undefined;
       const sanitizedPatch = parentAssignee
         ? {
             ...patch,
+            recurrence: normalizedRecurrence,
             rewardType: "screen_time_min" as RewardType,
             screenTimeMin: 0,
             moneyEur: 0,
             streak: undefined,
           }
-        : patch;
+        : {
+            ...patch,
+            recurrence: normalizedRecurrence,
+          };
 
       void (async () => {
         await commitState((prev) =>

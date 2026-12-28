@@ -8,18 +8,26 @@ import {
   getBerlinTodayKey,
   isPauseActive,
 } from "@/lib/streakPause";
+import {
+  getCustomIntervalSpanDays,
+  isCustomTaskDueOnDateKey,
+  normalizeTaskRecurrence,
+  shouldIncrementTaskStreakOnApproval,
+} from "@/lib/taskCadenceReset";
 import type {
   Cadence,
   ChoreTask,
   HouseholdState,
   RewardType,
   StreakScheduleMode,
+  TaskRecurrence,
   TaskStreakConfig,
 } from "@/types/household";
 import type { ActionActor } from "./redemptionActions";
 
 type CreateTaskInputWithArea = CreateTaskInput & {
   area?: ChoreTemplate["area"] | string;
+  recurrence?: TaskRecurrence;
   streak?: TaskStreakConfig;
 };
 
@@ -150,6 +158,31 @@ function hasGapOnlyPausedOrSkippedDays(params: {
   });
 }
 
+function hasValidCustomIntervalGap(params: {
+  lastApprovedDate?: string;
+  today: string;
+  task: TaskWithSkipHistory;
+  state: StateWithPause;
+}): boolean {
+  const { lastApprovedDate, today, task, state } = params;
+  if (!lastApprovedDate || lastApprovedDate >= today) return false;
+
+  const spanDays = getCustomIntervalSpanDays(task.recurrence);
+  const lastMs = Date.parse(`${lastApprovedDate}T00:00:00Z`);
+  const todayMs = Date.parse(`${today}T00:00:00Z`);
+  if (!Number.isFinite(lastMs) || !Number.isFinite(todayMs)) return false;
+
+  const elapsedDays = Math.floor((todayMs - lastMs) / 86_400_000);
+  if (elapsedDays <= spanDays + 1) return true;
+
+  return hasGapOnlyPausedOrSkippedDays({
+    lastApprovedDate,
+    today,
+    task,
+    state,
+  });
+}
+
 export function applySkipTaskToday(
   prev: HouseholdState,
   actor: ActionActor,
@@ -159,7 +192,11 @@ export function applySkipTaskToday(
   const target = prev.tasks.find((t) => t.id === taskId) as
     | TaskWithSkipHistory
     | undefined;
-  if (!target || target.cadence !== "daily" || target.status === "approved") {
+  if (
+    !target ||
+    (target.cadence !== "daily" && target.cadence !== "custom") ||
+    target.status === "approved"
+  ) {
     return prev;
   }
 
@@ -283,6 +320,7 @@ export function applyApproveTask(
   const isChildBeneficiary = beneficiary?.role === "child";
 
   const stateWithPause = prev as StateWithPause;
+  const nowDate = new Date(now);
   const today = getBerlinDateKeyFromIso(now);
   const yesterday = addDaysToDateKey(today, -1);
 
@@ -292,32 +330,80 @@ export function applyApproveTask(
     : undefined;
 
   let nextStreak = prevStreak;
-  if (prevStreak) {
-    const isSameDay = prevStreak.lastApprovedDate === today;
-    const isConsecutive =
-      prevStreak.lastApprovedDate === yesterday ||
-      (prevStreak.count > 0 &&
-        hasGapOnlyPausedOrSkippedDays({
-          lastApprovedDate: prevStreak.lastApprovedDate,
-          today,
-          task: target,
-          state: stateWithPause,
-        }));
+  let didIncrementStreak = false;
 
-    if (isSameDay) {
-      nextStreak = prevStreak;
-    } else if (isConsecutive) {
-      nextStreak = {
-        ...prevStreak,
-        count: prevStreak.count + 1,
-        lastApprovedDate: today,
-      };
+  if (prevStreak) {
+    if (target.cadence === "custom") {
+      const canIncrement = shouldIncrementTaskStreakOnApproval(
+        target,
+        today,
+        nowDate,
+        { allowEarlyCompletionStreak: true }
+      );
+      const isDueToday = isCustomTaskDueOnDateKey(target, today, nowDate);
+      const hasValidGap = hasValidCustomIntervalGap({
+        lastApprovedDate: prevStreak.lastApprovedDate,
+        today,
+        task: target,
+        state: stateWithPause,
+      });
+
+      if (!canIncrement) {
+        nextStreak = {
+          ...prevStreak,
+          lastApprovedDate: today,
+        };
+      } else if (prevStreak.count > 0 && hasValidGap) {
+        nextStreak = {
+          ...prevStreak,
+          count: prevStreak.count + 1,
+          lastApprovedDate: today,
+        };
+        didIncrementStreak = true;
+      } else if (isDueToday || prevStreak.count === 0) {
+        nextStreak = {
+          ...prevStreak,
+          count: 1,
+          lastApprovedDate: today,
+        };
+        didIncrementStreak = true;
+      } else {
+        nextStreak = {
+          ...prevStreak,
+          count: prevStreak.count + 1,
+          lastApprovedDate: today,
+        };
+        didIncrementStreak = true;
+      }
     } else {
-      nextStreak = {
-        ...prevStreak,
-        count: 1,
-        lastApprovedDate: today,
-      };
+      const isSameDay = prevStreak.lastApprovedDate === today;
+      const isConsecutive =
+        prevStreak.lastApprovedDate === yesterday ||
+        (prevStreak.count > 0 &&
+          hasGapOnlyPausedOrSkippedDays({
+            lastApprovedDate: prevStreak.lastApprovedDate,
+            today,
+            task: target,
+            state: stateWithPause,
+          }));
+
+      if (isSameDay) {
+        nextStreak = prevStreak;
+      } else if (isConsecutive) {
+        nextStreak = {
+          ...prevStreak,
+          count: prevStreak.count + 1,
+          lastApprovedDate: today,
+        };
+        didIncrementStreak = true;
+      } else {
+        nextStreak = {
+          ...prevStreak,
+          count: 1,
+          lastApprovedDate: today,
+        };
+        didIncrementStreak = true;
+      }
     }
   }
 
@@ -346,7 +432,9 @@ export function applyApproveTask(
             ? target.moneyEur
             : 0;
         const nextStreakDays = nextStreak
-          ? Math.max(m.streakDays, nextStreak.count)
+          ? didIncrementStreak
+            ? Math.max(m.streakDays, nextStreak.count)
+            : m.streakDays
           : m.streakDays + 1;
 
         return {
@@ -438,12 +526,17 @@ export function applyCreateTask(
     ? "screen_time_min"
     : input.rewardType;
   const dueDate = normalizeDueDate(input.cadence, input.dueDate);
+  const recurrence =
+    input.cadence === "custom"
+      ? normalizeTaskRecurrence(input.recurrence, new Date(now))
+      : undefined;
 
   const newTask: ChoreTask & { streak?: TaskStreakConfig } = {
     id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: input.title.trim(),
     description: input.description.trim(),
     cadence: input.cadence,
+    ...(recurrence ? { recurrence } : {}),
     ...(dueDate ? { dueDate } : {}),
     assigneeId: input.assigneeId,
     rewardType,
@@ -464,6 +557,7 @@ export function applyCreateTask(
           description: newTask.description,
           area: resolveTemplateArea(input.area),
           cadence: newTask.cadence,
+          ...(recurrence ? { recurrence } : {}),
           assigneeId: newTask.assigneeId,
           rewardType: newTask.rewardType,
           screenTimeMin: newTask.screenTimeMin,
@@ -601,6 +695,7 @@ export function applyUpdateTask(
     title: string;
     description: string;
     cadence: Cadence;
+    recurrence?: TaskRecurrence;
     dueDate?: string;
     assigneeId: string;
     rewardType: RewardType;
@@ -622,6 +717,10 @@ export function applyUpdateTask(
     ? "screen_time_min"
     : patch.rewardType;
   const dueDate = normalizeDueDate(patch.cadence, patch.dueDate);
+  const recurrence =
+    patch.cadence === "custom"
+      ? normalizeTaskRecurrence(patch.recurrence, new Date(now))
+      : undefined;
 
   return {
     ...prev,
@@ -632,6 +731,7 @@ export function applyUpdateTask(
         title: patch.title.trim(),
         description: patch.description.trim(),
         cadence: patch.cadence,
+        recurrence,
         dueDate,
         assigneeId: patch.assigneeId,
         rewardType,

@@ -16,6 +16,7 @@ import {
   normalizeRedemptionStatus,
   normalizeScheduleMode,
   normalizeStringArray,
+  normalizeTaskRecurrence,
   RedemptionRow,
   TaskRow,
 } from "@/lib/householdDbMappers";
@@ -24,7 +25,7 @@ import {
   HOUSEHOLD_STATE_ID,
   upsertHouseholdMetaRow,
 } from "@/lib/householdDbMeta";
-import { HouseholdState, StreakGoal } from "@/types/household";
+import { HouseholdState, StreakGoal, TaskRecurrence } from "@/types/household";
 
 export const HOUSEHOLD_STORAGE_KEY = "familien_haushalt_v2";
 export { HOUSEHOLD_STATE_ID };
@@ -37,6 +38,7 @@ export interface LinkedMemberSession {
 
 type TaskRowWithSkippedDates = TaskRow & {
   skipped_dates?: string[] | null;
+  recurrence?: TaskRecurrence | null;
 };
 
 type TaskWithSkippedDates = HouseholdState["tasks"][number] & {
@@ -270,7 +272,7 @@ export async function fetchHouseholdStateFromSupabase(
     supabase
       .from("chore_tasks")
       .select(
-        "id, title, description, cadence, due_date, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order, skipped_date, skipped_dates, streak"
+        "id, title, description, cadence, recurrence, due_date, assignee_id, reward_type, screen_time_min, money_eur, status, completed_by_id, approved_by_id, updated_at, sort_order, skipped_date, skipped_dates, streak"
       )
       .order("sort_order", { ascending: true }),
     supabase
@@ -393,8 +395,9 @@ export async function fetchHouseholdStateFromSupabase(
     pauseMeta,
   });
 
-  // Fallback-Merge für skippedDates aus chore_tasks.skipped_dates / skipped_date
+  // Fallback-Merge für skippedDates und recurrence aus chore_tasks
   const skippedDatesById = new Map<string, string[]>();
+  const recurrenceById = new Map<string, TaskRecurrence>();
   for (const row of taskRows) {
     const list = normalizeStringArray(row.skipped_dates);
     if (row.skipped_date && !list.includes(row.skipped_date)) {
@@ -403,14 +406,24 @@ export async function fetchHouseholdStateFromSupabase(
     if (list.length > 0) {
       skippedDatesById.set(row.id, list);
     }
+    if (row.cadence === "custom") {
+      const normalized = normalizeTaskRecurrence(
+        row.recurrence,
+        row.due_date ?? undefined
+      );
+      if (normalized) {
+        recurrenceById.set(row.id, normalized);
+      }
+    }
   }
 
   const hydratedTasks = mappedState.tasks.map((task) => {
     const skippedDates = skippedDatesById.get(task.id);
-    if (!skippedDates) return task;
+    const recurrence = recurrenceById.get(task.id);
     return {
       ...task,
-      skippedDates,
+      ...(skippedDates ? { skippedDates } : {}),
+      ...(recurrence ? { recurrence } : {}),
     } as HouseholdState["tasks"][number];
   });
 
@@ -512,6 +525,10 @@ export async function saveHouseholdStateToSupabase(
       title: t.title,
       description: t.description,
       cadence: t.cadence,
+      recurrence:
+        t.cadence === "custom"
+          ? (normalizeTaskRecurrence(t.recurrence, t.dueDate) ?? null)
+          : null,
       due_date: t.dueDate ?? null,
       assignee_id: t.assigneeId,
       reward_type: t.rewardType,

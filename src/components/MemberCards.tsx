@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { cadenceLabel } from "@/lib/householdFormat";
+import { isCustomTaskDueOnDate } from "@/lib/taskCadenceReset";
 import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 interface MemberCardsProps {
@@ -17,7 +19,13 @@ interface MemberCardsProps {
   onUnskipToday?: (taskId: string) => void;
 }
 
-const CADENCE_ORDER: Cadence[] = ["daily", "weekly", "monthly", "once"];
+const CADENCE_ORDER: Cadence[] = [
+  "daily",
+  "custom",
+  "weekly",
+  "monthly",
+  "once",
+];
 
 const CADENCE_META: Record<
   Cadence,
@@ -33,6 +41,12 @@ const CADENCE_META: Record<
     childLabel: "Heute dran",
     childHint: "muss heute fertig werden (inkl. fälliger Extras)",
     badgeClass: "text-emerald-300",
+  },
+  custom: {
+    adultLabel: "Intervall",
+    childLabel: "Rhythmus / Intervall",
+    childHint: "z. B. alle 2 Tage oder alle 14 Tage",
+    badgeClass: "text-cyan-300",
   },
   weekly: {
     adultLabel: "Wöchentlich",
@@ -172,6 +186,7 @@ export function MemberCards({
   onSkipToday,
   onUnskipToday,
 }: MemberCardsProps) {
+  const now = useMemo(() => new Date(), []);
   const todayKey = useMemo(() => getTodayIsoDate(), []);
   const [revealDoneOnceByMember, setRevealDoneOnceByMember] = useState<
     Record<string, boolean>
@@ -192,13 +207,23 @@ export function MemberCards({
         const memberTasks = rawMemberTasks
           .filter((t) => includeDoneOnce || !isCompletedOneTimeTask(t))
           .sort((a, b) => {
-            const aSkipped = a.cadence === "daily" && a.skippedDate === todayKey;
-            const bSkipped = b.cadence === "daily" && b.skippedDate === todayKey;
+            const aSkipped =
+              (a.cadence === "daily" || a.cadence === "custom") &&
+              a.skippedDate === todayKey;
+            const bSkipped =
+              (b.cadence === "daily" || b.cadence === "custom") &&
+              b.skippedDate === todayKey;
             if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
 
             const aDue = isDueOnceTodayOrOverdue(a, todayKey);
             const bDue = isDueOnceTodayOrOverdue(b, todayKey);
             if (aDue !== bDue) return aDue ? -1 : 1;
+
+            const aCustomDue =
+              a.cadence === "custom" ? isCustomTaskDueOnDate(a, now) : true;
+            const bCustomDue =
+              b.cadence === "custom" ? isCustomTaskDueOnDate(b, now) : true;
+            if (aCustomDue !== bCustomDue) return aCustomDue ? -1 : 1;
 
             const rankDiff =
               getStatusPriority(a.status) - getStatusPriority(b.status);
@@ -337,15 +362,20 @@ export function MemberCards({
                               task,
                               todayKey
                             );
+                            const isCustomDueToday =
+                              task.cadence === "custom"
+                                ? isCustomTaskDueOnDate(task, now)
+                                : true;
                             const isSkippedToday =
-                              task.cadence === "daily" &&
+                              (task.cadence === "daily" ||
+                                task.cadence === "custom") &&
                               task.skippedDate === todayKey;
 
                             return (
                               <li
                                 key={task.id}
                                 className={`min-w-0 overflow-hidden rounded-lg border p-2.5 ${
-                                  isSkippedToday
+                                  isSkippedToday || !isCustomDueToday
                                     ? "border-slate-800/70 bg-slate-950/40 opacity-65"
                                     : dueBadge?.isOverdue &&
                                         task.status === "open"
@@ -367,8 +397,23 @@ export function MemberCards({
 
                                   {(isPinnedDueOnce ||
                                     isSkippedToday ||
-                                    dueBadge) && (
+                                    dueBadge ||
+                                    task.cadence === "custom") && (
                                     <div className="flex flex-wrap items-center gap-1">
+                                      {task.cadence === "custom" && (
+                                        <span className="whitespace-nowrap rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
+                                          {cadenceLabel(
+                                            task.cadence,
+                                            task.recurrence
+                                          )}
+                                        </span>
+                                      )}
+                                      {task.cadence === "custom" &&
+                                        !isCustomDueToday && (
+                                          <span className="whitespace-nowrap rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+                                            Pause im Rhythmus
+                                          </span>
+                                        )}
                                       {isPinnedDueOnce && (
                                         <span className="whitespace-nowrap rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                                           Heute eingeheftet
@@ -393,6 +438,7 @@ export function MemberCards({
                                 <div className="mt-2 flex flex-wrap gap-1.5">
                                   {task.status === "open" &&
                                     !isSkippedToday &&
+                                    isCustomDueToday &&
                                     onMarkCompleted && (
                                       <button
                                         type="button"
@@ -404,7 +450,8 @@ export function MemberCards({
                                     )}
 
                                   {isParent &&
-                                    task.cadence === "daily" &&
+                                    (task.cadence === "daily" ||
+                                      task.cadence === "custom") &&
                                     task.status === "open" &&
                                     !isSkippedToday &&
                                     onSkipToday && (
@@ -418,7 +465,8 @@ export function MemberCards({
                                     )}
 
                                   {isParent &&
-                                    task.cadence === "daily" &&
+                                    (task.cadence === "daily" ||
+                                      task.cadence === "custom") &&
                                     isSkippedToday &&
                                     onUnskipToday && (
                                       <button

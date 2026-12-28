@@ -1,12 +1,21 @@
 "use client";
 
 import { useState } from "react";
-import { Cadence, RewardType, StreakScheduleMode, TaskStreakConfig } from "@/types/household";
+import { getBerlinDateKey } from "@/lib/taskCadenceReset";
+import type {
+  Cadence,
+  IntervalUnit,
+  RewardType,
+  StreakScheduleMode,
+  TaskRecurrence,
+  TaskStreakConfig,
+} from "@/types/household";
 
 export type CreateTaskInput = {
   title: string;
   description: string;
   cadence: Cadence;
+  recurrence?: TaskRecurrence;
   dueDate?: string;
   assigneeId: string;
   rewardType: RewardType;
@@ -21,6 +30,12 @@ type CreateTaskFormProps = {
   onCreate: (input: CreateTaskInput) => void;
 };
 
+type RecurrencePreset =
+  | "every_2_days"
+  | "every_14_days"
+  | "every_2_weeks"
+  | "custom";
+
 const PARENT_ASSIGNEES = new Set(["tom", "romina"]);
 const TEMPLATE_AREAS = ["Zimmer", "Flur", "Küche", "Bad", "Sonstiges"];
 
@@ -28,6 +43,11 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [cadence, setCadence] = useState<Cadence>("weekly");
+  const [recurrencePreset, setRecurrencePreset] =
+    useState<RecurrencePreset>("every_2_days");
+  const [customUnit, setCustomUnit] = useState<IntervalUnit>("days");
+  const [customInterval, setCustomInterval] = useState<number>(2);
+  const [anchorDate, setAnchorDate] = useState<string>(() => getBerlinDateKey());
   const [dueDate, setDueDate] = useState<string>("");
   const [assigneeId, setAssigneeId] = useState<string>("mia");
   const [rewardType, setRewardType] = useState<RewardType>("screen_time_min");
@@ -47,6 +67,23 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
     if (nextCadence !== "once") {
       setDueDate("");
     }
+    if (nextCadence === "custom" && !anchorDate) {
+      setAnchorDate(getBerlinDateKey());
+    }
+  }
+
+  function handlePresetChange(nextPreset: RecurrencePreset) {
+    setRecurrencePreset(nextPreset);
+    if (nextPreset === "every_2_days") {
+      setCustomUnit("days");
+      setCustomInterval(2);
+    } else if (nextPreset === "every_14_days") {
+      setCustomUnit("days");
+      setCustomInterval(14);
+    } else if (nextPreset === "every_2_weeks") {
+      setCustomUnit("weeks");
+      setCustomInterval(2);
+    }
   }
 
   function handleAssigneeChange(nextAssigneeId: string) {
@@ -57,6 +94,41 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
       setRewardType("screen_time_min");
       setStreakEnabled(false);
     }
+  }
+
+  function buildRecurrence(): TaskRecurrence | undefined {
+    if (cadence !== "custom") return undefined;
+
+    const unit: IntervalUnit =
+      recurrencePreset === "every_2_weeks"
+        ? "weeks"
+        : recurrencePreset === "custom"
+          ? customUnit
+          : "days";
+
+    const rawInterval =
+      recurrencePreset === "every_2_days"
+        ? 2
+        : recurrencePreset === "every_14_days" ||
+            recurrencePreset === "every_2_weeks"
+          ? recurrencePreset === "every_14_days"
+            ? 14
+            : 2
+          : customInterval;
+
+    const interval = Number.isFinite(rawInterval)
+      ? Math.min(365, Math.max(1, Math.round(rawInterval)))
+      : 2;
+
+    const safeAnchor = /^\d{4}-\d{2}-\d{2}$/.test(anchorDate)
+      ? anchorDate
+      : getBerlinDateKey();
+
+    return {
+      unit,
+      interval,
+      anchorDate: safeAnchor,
+    };
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -78,10 +150,13 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
       ? Math.max(1, Math.round(streakTargetDays))
       : 7;
 
+    const recurrence = buildRecurrence();
+
     onCreate({
       title: trimmedTitle,
       description: description.trim(),
       cadence,
+      ...(recurrence ? { recurrence } : {}),
       dueDate: cadence === "once" && dueDate ? dueDate : undefined,
       assigneeId,
       rewardType: isParentAssignee ? "screen_time_min" : rewardType,
@@ -105,6 +180,7 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
     setTitle("");
     setDescription("");
     setDueDate("");
+    setAnchorDate(getBerlinDateKey());
     setSaveAsTemplate(false);
     setStreakEnabled(false);
     setStreakTargetDays(7);
@@ -139,6 +215,7 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
         >
           <option value="daily">Täglich</option>
+          <option value="custom">Intervall (z. B. alle 2 / 14 Tage)</option>
           <option value="weekly">Wöchentlich</option>
           <option value="monthly">Monatlich</option>
           <option value="once">Einmalig</option>
@@ -153,6 +230,74 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
           <option value="tom">Tom (ohne Konto)</option>
           <option value="romina">Romina (ohne Konto)</option>
         </select>
+
+        {cadence === "custom" && (
+          <div className="grid gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3 sm:col-span-2 sm:grid-cols-3">
+            <label className="flex flex-col gap-1 text-xs text-slate-300">
+              <span>Vorlage</span>
+              <select
+                value={recurrencePreset}
+                onChange={(e) =>
+                  handlePresetChange(e.target.value as RecurrencePreset)
+                }
+                className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-100"
+              >
+                <option value="every_2_days">Alle 2 Tage</option>
+                <option value="every_14_days">Alle 14 Tage</option>
+                <option value="every_2_weeks">Alle 2 Wochen</option>
+                <option value="custom">Freies Intervall</option>
+              </select>
+            </label>
+
+            {recurrencePreset === "custom" ? (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1 text-xs text-slate-300">
+                  <span>Alle X</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={customInterval}
+                    onChange={(e) => setCustomInterval(Number(e.target.value))}
+                    className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-100"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-slate-300">
+                  <span>Einheit</span>
+                  <select
+                    value={customUnit}
+                    onChange={(e) =>
+                      setCustomUnit(e.target.value as IntervalUnit)
+                    }
+                    className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-100"
+                  >
+                    <option value="days">Tage</option>
+                    <option value="weeks">Wochen</option>
+                  </select>
+                </label>
+              </div>
+            ) : (
+              <div className="flex items-end pb-1.5 text-xs text-cyan-300">
+                {recurrencePreset === "every_2_days" &&
+                  "Wiederholt sich jeden 2. Tag."}
+                {recurrencePreset === "every_14_days" &&
+                  "Wiederholt sich alle 14 Tage."}
+                {recurrencePreset === "every_2_weeks" &&
+                  "Wiederholt sich alle 2 Wochen."}
+              </div>
+            )}
+
+            <label className="flex flex-col gap-1 text-xs text-slate-300">
+              <span>Startdatum (Anker)</span>
+              <input
+                type="date"
+                value={anchorDate}
+                onChange={(e) => setAnchorDate(e.target.value)}
+                className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-100"
+              />
+            </label>
+          </div>
+        )}
 
         {cadence === "once" && (
           <label className="flex flex-col gap-1 text-xs text-slate-300 sm:col-span-2">

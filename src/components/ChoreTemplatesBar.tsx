@@ -3,9 +3,19 @@
 import { useMemo, useState } from "react";
 import type { ChoreArea, ChoreTemplate } from "@/data/choreTemplates";
 import { CHORE_TEMPLATES } from "@/data/choreTemplates";
-import type { Cadence, FamilyMember, RewardType } from "@/types/household";
+import { cadenceLabel } from "@/lib/householdFormat";
+import { normalizeTaskRecurrence } from "@/lib/taskCadenceReset";
+import type {
+  Cadence,
+  FamilyMember,
+  RewardType,
+  TaskRecurrence,
+} from "@/types/household";
 
-type TemplateWithDueDate = ChoreTemplate & { dueDate?: string };
+type TemplateWithDueDate = ChoreTemplate & {
+  dueDate?: string;
+  recurrence?: TaskRecurrence;
+};
 
 interface ChoreTemplatesBarProps {
   members: FamilyMember[];
@@ -28,13 +38,6 @@ interface CategoryGroup {
   order: number;
   items: TemplateWithDueDate[];
 }
-
-const CADENCE_LABEL: Record<Cadence, string> = {
-  once: "Einmalig",
-  daily: "Täglich",
-  weekly: "Wöchentlich",
-  monthly: "Monatlich",
-};
 
 const AREAS: ChoreArea[] = [
   "Zimmer",
@@ -227,6 +230,10 @@ export function ChoreTemplatesBar({
       ...template,
       id: isCustom ? template.id : `tpl-custom-${Date.now()}`,
       dueDate: template.cadence === "once" ? template.dueDate ?? "" : undefined,
+      recurrence:
+        template.cadence === "custom"
+          ? normalizeTaskRecurrence(template.recurrence)
+          : undefined,
       rewardType: parentAssignee ? "screen_time_min" : template.rewardType,
       screenTimeMin: parentAssignee ? 0 : template.screenTimeMin,
       moneyEur: parentAssignee ? 0 : template.moneyEur,
@@ -249,12 +256,17 @@ export function ChoreTemplatesBar({
       editingTemplate.cadence === "once" && editingTemplate.dueDate?.trim()
         ? editingTemplate.dueDate.trim()
         : undefined;
+    const normalizedRecurrence =
+      editingTemplate.cadence === "custom"
+        ? normalizeTaskRecurrence(editingTemplate.recurrence)
+        : undefined;
 
     onSaveCustomTemplate({
       ...editingTemplate,
       title: trimmedTitle,
       description: editingTemplate.description.trim(),
       dueDate: normalizedDueDate,
+      ...(normalizedRecurrence ? { recurrence: normalizedRecurrence } : { recurrence: undefined }),
       screenTimeMin: parentAssignee
         ? 0
         : Math.max(0, Number(editingTemplate.screenTimeMin) || 0),
@@ -377,7 +389,7 @@ export function ChoreTemplatesBar({
                                 {tpl.area}
                               </span>
                               <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-400">
-                                {CADENCE_LABEL[tpl.cadence]}
+                                {cadenceLabel(tpl.cadence, tpl.recurrence)}
                               </span>
                               {dueBadge && (
                                 <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-300">
@@ -600,6 +612,10 @@ export function ChoreTemplatesBar({
                         ...editingTemplate,
                         cadence: nextCadence,
                         dueDate: nextCadence === "once" ? editingTemplate.dueDate ?? "" : undefined,
+                        recurrence:
+                          nextCadence === "custom"
+                            ? normalizeTaskRecurrence(editingTemplate.recurrence)
+                            : undefined,
                       });
                     }}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
@@ -608,6 +624,7 @@ export function ChoreTemplatesBar({
                     <option value="daily">Täglich</option>
                     <option value="weekly">Wöchentlich</option>
                     <option value="monthly">Monatlich</option>
+                    <option value="custom">Benutzerdefiniert</option>
                   </select>
                 </label>
 
@@ -640,6 +657,68 @@ export function ChoreTemplatesBar({
                   </select>
                 </label>
               </div>
+
+              {editingTemplate.cadence === "custom" && (
+                <div className="grid gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3 sm:grid-cols-3">
+                  <label className="block space-y-1">
+                    <span className="text-xs text-slate-300">Alle</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={editingTemplate.recurrence?.interval ?? 2}
+                      onChange={(e) =>
+                        setEditingTemplate({
+                          ...editingTemplate,
+                          recurrence: normalizeTaskRecurrence({
+                            ...editingTemplate.recurrence,
+                            interval: Number(e.target.value) || 1,
+                          }),
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="text-xs text-slate-300">Einheit</span>
+                    <select
+                      value={editingTemplate.recurrence?.unit ?? "days"}
+                      onChange={(e) =>
+                        setEditingTemplate({
+                          ...editingTemplate,
+                          recurrence: normalizeTaskRecurrence({
+                            ...editingTemplate.recurrence,
+                            unit: e.target.value === "weeks" ? "weeks" : "days",
+                          }),
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-slate-100"
+                    >
+                      <option value="days">Tage</option>
+                      <option value="weeks">Wochen</option>
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="text-xs text-slate-300">Startdatum</span>
+                    <input
+                      type="date"
+                      value={editingTemplate.recurrence?.anchorDate ?? ""}
+                      onChange={(e) =>
+                        setEditingTemplate({
+                          ...editingTemplate,
+                          recurrence: normalizeTaskRecurrence({
+                            ...editingTemplate.recurrence,
+                            anchorDate: e.target.value,
+                          }),
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100"
+                    />
+                  </label>
+                </div>
+              )}
 
               {editingTemplate.cadence === "once" && (
                 <label className="block space-y-1">

@@ -6,6 +6,7 @@ import {
   HouseholdState,
   StreakGoal,
   StreakScheduleMode,
+  TaskRecurrence,
   WishGoal,
 } from "@/types/household";
 
@@ -40,7 +41,7 @@ export function formatReward(task: ChoreTask): string {
   return parts.length > 0 ? parts.join(" · ") : "Pflicht ohne Bonus";
 }
 
-export function cadenceLabel(cadence: Cadence): string {
+export function cadenceLabel(cadence: Cadence, recurrence?: TaskRecurrence): string {
   switch (cadence) {
     case "daily":
       return "Täglich";
@@ -50,6 +51,21 @@ export function cadenceLabel(cadence: Cadence): string {
       return "Monatlich";
     case "once":
       return "Einmalig";
+    case "custom": {
+      if (!recurrence) return "Benutzerdefiniert";
+      if (recurrence.unit === "weeks") {
+        return recurrence.interval === 1
+          ? "Wöchentlich"
+          : recurrence.interval === 2
+            ? "Alle 14 Tage"
+            : `Alle ${recurrence.interval} Wochen`;
+      }
+      return recurrence.interval === 1
+        ? "Täglich"
+        : recurrence.interval === 14
+          ? "Alle 14 Tage"
+          : `Alle ${recurrence.interval} Tage`;
+    }
   }
 }
 
@@ -112,6 +128,31 @@ function sanitizeDateKeyArray(raw: unknown): string[] {
 function sanitizeScheduleMode(value: unknown): StreakScheduleMode | undefined {
   if (value === "weekdays" || value === "daily") return value;
   return undefined;
+}
+
+function sanitizeTaskRecurrence(
+  raw: unknown,
+  fallbackDateKey?: string
+): TaskRecurrence | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const unit: TaskRecurrence["unit"] =
+    obj.unit === "weeks" ? "weeks" : "days";
+  const rawInterval = Math.round(Number(obj.interval));
+  const interval = Number.isFinite(rawInterval)
+    ? Math.min(365, Math.max(1, rawInterval))
+    : 2;
+  const anchorDate =
+    sanitizeDateKey(obj.anchorDate ?? obj.anchor_date) ??
+    fallbackDateKey ??
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Berlin",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+
+  return { unit, interval, anchorDate };
 }
 
 function sanitizeMilestoneRewards(
@@ -227,6 +268,19 @@ function sanitizeTasks(raw: unknown): ChoreTask[] {
     .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
     .map((t) => {
       const candidate = t as unknown as TaskWithSkipMeta & Record<string, unknown>;
+      const cadence: Cadence =
+        candidate.cadence === "once" ||
+        candidate.cadence === "daily" ||
+        candidate.cadence === "weekly" ||
+        candidate.cadence === "monthly" ||
+        candidate.cadence === "custom"
+          ? candidate.cadence
+          : "weekly";
+      const dueDate = sanitizeDateKey(candidate.dueDate ?? candidate.due_date);
+      const recurrence =
+        cadence === "custom"
+          ? sanitizeTaskRecurrence(candidate.recurrence, dueDate)
+          : undefined;
       const skippedDate = sanitizeDateKey(
         candidate.skippedDate ?? candidate.skipped_date
       );
@@ -239,6 +293,9 @@ function sanitizeTasks(raw: unknown): ChoreTask[] {
 
       return {
         ...(candidate as ChoreTask),
+        cadence,
+        ...(dueDate ? { dueDate } : {}),
+        ...(recurrence ? { recurrence } : {}),
         ...(skippedDate ? { skippedDate } : {}),
         ...(skippedDates.length > 0 ? { skippedDates } : {}),
       } as TaskWithSkipMeta;
@@ -258,7 +315,10 @@ function sanitizeCustomTemplates(
           ? t.rewardType
           : "screen_time_min";
       const cadence: ChoreTemplate["cadence"] =
-        t.cadence === "once" || t.cadence === "daily" || t.cadence === "monthly"
+        t.cadence === "once" ||
+        t.cadence === "daily" ||
+        t.cadence === "monthly" ||
+        t.cadence === "custom"
           ? t.cadence
           : "weekly";
       const min = Number(t.screenTimeMin);

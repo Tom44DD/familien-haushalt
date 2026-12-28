@@ -1,4 +1,7 @@
-import { getCadencePeriodKey } from "@/lib/taskCadenceReset";
+import {
+  getCadencePeriodKey,
+  isCustomTaskDueOnDate,
+} from "@/lib/taskCadenceReset";
 import type { ChoreTask, StreakScheduleMode } from "@/types/household";
 
 const BERLIN_TZ = "Europe/Berlin";
@@ -56,13 +59,13 @@ function getBerlinDateParts(isoOrDate: string | Date): {
 }
 
 function getPeriodKey(
-  cadence: ChoreTask["cadence"],
+  task: ChoreTask,
   isoOrDate: string | Date
 ): string | null {
-  if (cadence === "once") return null;
+  if (task.cadence === "once") return null;
   const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
   if (!Number.isFinite(date.getTime())) return null;
-  return getCadencePeriodKey(cadence, date);
+  return getCadencePeriodKey(task.cadence, date, task.recurrence);
 }
 
 function wasSkippedInPreviousPeriod(
@@ -70,7 +73,7 @@ function wasSkippedInPreviousPeriod(
   referenceTime: string,
   now: Date
 ): boolean {
-  if (task.cadence !== "daily") return false;
+  if (task.cadence !== "daily" && task.cadence !== "custom") return false;
 
   const refDate = new Date(referenceTime);
   if (!Number.isFinite(refDate.getTime())) return false;
@@ -128,9 +131,13 @@ export function applyDueChoreResets(
       return task;
     }
 
+    if (task.cadence === "custom" && !isCustomTaskDueOnDate(task, now)) {
+      return task;
+    }
+
     const referenceTime = task.updatedAt || nowIso;
-    const lastPeriod = getPeriodKey(task.cadence, referenceTime);
-    const currentPeriod = getPeriodKey(task.cadence, now);
+    const lastPeriod = getPeriodKey(task, referenceTime);
+    const currentPeriod = getPeriodKey(task, now);
 
     if (!lastPeriod || !currentPeriod || lastPeriod === currentPeriod) {
       return task;

@@ -3,7 +3,15 @@ import type { RewardCatalogItem } from "@/data/rewardCatalog";
 
 export type Role = "parent" | "child";
 
-export type Cadence = "daily" | "weekly" | "monthly" | "once";
+export type Cadence = "daily" | "weekly" | "monthly" | "once" | "custom";
+
+export type IntervalUnit = "days" | "weeks";
+
+export interface TaskRecurrence {
+  unit: IntervalUnit;
+  interval: number;
+  anchorDate: string; // YYYY-MM-DD (Europe/Berlin)
+}
 
 export type RewardType = "screen_time_min" | "money_eur" | "both";
 
@@ -45,6 +53,8 @@ export interface TaskStreakConfig {
   paused?: boolean;
   pauseReason?: string;
   pausedAt?: string;
+  pausedUntil?: string;
+  allowEarlyCompletionStreak?: boolean;
 }
 
 export interface StreakMilestoneReward {
@@ -70,6 +80,7 @@ export interface StreakGoal {
   paused?: boolean;
   pauseReason?: string;
   pausedAt?: string;
+  pausedUntil?: string;
 }
 
 export interface ChoreTask {
@@ -77,8 +88,10 @@ export interface ChoreTask {
   title: string;
   description: string;
   cadence: Cadence;
+  recurrence?: TaskRecurrence;
   dueDate?: string;
   skippedDate?: string;
+  skippedDates?: string[];
   assigneeId: string | "any";
   rewardType: RewardType;
   screenTimeMin: number;
@@ -130,5 +143,6 @@ export interface HouseholdState {
   streakPaused?: boolean;
   streakPauseReason?: string;
   streakPausedAt?: string;
+  streakPausedUntil?: string;
   streakScheduleMode?: StreakScheduleMode;
 }

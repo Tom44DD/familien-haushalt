@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { cadenceLabel } from "@/lib/householdFormat";
+import { isCustomTaskDueOnDate } from "@/lib/taskCadenceReset";
 import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 type TaskSortMode = "default" | "due_date" | "open_for_all" | "name";
@@ -41,6 +43,11 @@ const CADENCE_META: Record<
     hint: "muss heute fertig werden (inkl. fälliger Extras)",
     badgeClass: "text-emerald-300",
   },
+  custom: {
+    label: "Intervall",
+    hint: "z. B. alle 2 oder alle 14 Tage",
+    badgeClass: "text-cyan-300",
+  },
   weekly: {
     label: "Diese Woche",
     hint: "Zeit bis Ende der Woche",
@@ -58,7 +65,13 @@ const CADENCE_META: Record<
   },
 };
 
-const CADENCE_ORDER: Cadence[] = ["daily", "weekly", "monthly", "once"];
+const CADENCE_ORDER: Cadence[] = [
+  "daily",
+  "custom",
+  "weekly",
+  "monthly",
+  "once",
+];
 
 const STATUS_BADGE: Record<
   ChoreTask["status"],
@@ -182,6 +195,7 @@ export function TaskList({
   onUnskipToday,
 }: TaskListProps) {
   const [sortMode, setSortMode] = useState<TaskSortMode>("default");
+  const now = useMemo(() => new Date(), []);
   const todayKey = useMemo(() => getTodayIsoDate(), []);
 
   const memberMap = useMemo(
@@ -203,8 +217,12 @@ export function TaskList({
   const sortedTasks = useMemo(() => {
     const copy = [...tasks];
     copy.sort((a, b) => {
-      const aSkipped = a.cadence === "daily" && a.skippedDate === todayKey;
-      const bSkipped = b.cadence === "daily" && b.skippedDate === todayKey;
+      const aSkipped =
+        (a.cadence === "daily" || a.cadence === "custom") &&
+        a.skippedDate === todayKey;
+      const bSkipped =
+        (b.cadence === "daily" || b.cadence === "custom") &&
+        b.skippedDate === todayKey;
       if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
 
       const statusDiff = getStatusPriority(a.status) - getStatusPriority(b.status);
@@ -264,7 +282,10 @@ export function TaskList({
     if (filterCadence === "daily") {
       const dueOnceItems = sortedTasks.filter(isDueOnce);
       const dailyItems = sortedTasks.filter((t) => t.cadence === "daily");
-      const items = [...dueOnceItems, ...dailyItems];
+      const dueCustomItems = sortedTasks.filter(
+        (t) => t.cadence === "custom" && isCustomTaskDueOnDate(t, now)
+      );
+      const items = [...dueOnceItems, ...dailyItems, ...dueCustomItems];
       const meta = CADENCE_META.daily;
       return items.length > 0
         ? [
@@ -324,14 +345,17 @@ export function TaskList({
         };
       })
       .filter((group) => group.items.length > 0);
-  }, [sortedTasks, filterCadence, todayKey]);
+  }, [sortedTasks, filterCadence, todayKey, now]);
 
   function renderTaskRow(task: ChoreTask) {
     const badge = STATUS_BADGE[task.status];
     const dueBadge = getDueBadge(task, todayKey);
     const isPinnedDueOnce = isDueOnceTodayOrOverdue(task, todayKey);
+    const isCustomDueToday =
+      task.cadence === "custom" ? isCustomTaskDueOnDate(task, now) : true;
     const isSkippedToday =
-      task.cadence === "daily" && task.skippedDate === todayKey;
+      (task.cadence === "daily" || task.cadence === "custom") &&
+      task.skippedDate === todayKey;
     const assignee = findMember(task.assigneeId);
     const isParentAssignee = assignee?.role === "parent";
     const openForAll = isOpenForAll(task);
@@ -353,7 +377,7 @@ export function TaskList({
       <li
         key={task.id}
         className={`flex min-w-0 flex-col justify-between gap-3 overflow-hidden rounded-xl border p-3.5 sm:flex-row sm:items-center ${
-          isSkippedToday
+          isSkippedToday || !isCustomDueToday
             ? "border-slate-800/80 bg-slate-950/40 opacity-65"
             : dueBadge?.isOverdue && task.status === "open"
               ? "border-rose-500/40 bg-rose-950/20"
@@ -372,11 +396,20 @@ export function TaskList({
             </span>
           </div>
 
-          {(isPinnedDueOnce || isSkippedToday || dueBadge || openForAll) && (
+          {(isPinnedDueOnce ||
+            isSkippedToday ||
+            dueBadge ||
+            openForAll ||
+            (task.cadence === "custom" && !isCustomDueToday)) && (
             <div className="flex flex-wrap items-center gap-1.5">
               {isPinnedDueOnce && filterCadence !== "once" && (
                 <span className="whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                   Heute eingeheftet
+                </span>
+              )}
+              {task.cadence === "custom" && !isCustomDueToday && (
+                <span className="whitespace-nowrap rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400">
+                  Pause im Rhythmus
                 </span>
               )}
               {isSkippedToday && (
@@ -405,7 +438,9 @@ export function TaskList({
             </p>
           )}
           <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
-            <span className={cadenceMeta.badgeClass}>{cadenceMeta.label}</span>
+            <span className={cadenceMeta.badgeClass}>
+              {cadenceLabel(task.cadence, task.recurrence)}
+            </span>
             <span>Zuweisung: {memberName(task)}</span>
             {isParentAssignee ? (
               <span className="text-slate-400">Ohne Guthaben</span>
@@ -426,7 +461,7 @@ export function TaskList({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {task.status === "open" && !isSkippedToday && (
+          {task.status === "open" && !isSkippedToday && isCustomDueToday && (
             <button
               type="button"
               onClick={() => onMarkCompleted(task.id)}
@@ -437,7 +472,7 @@ export function TaskList({
           )}
 
           {isParent &&
-            task.cadence === "daily" &&
+            (task.cadence === "daily" || task.cadence === "custom") &&
             task.status === "open" &&
             !isSkippedToday &&
             onSkipToday && (
@@ -451,7 +486,7 @@ export function TaskList({
             )}
 
           {isParent &&
-            task.cadence === "daily" &&
+            (task.cadence === "daily" || task.cadence === "custom") &&
             isSkippedToday &&
             onUnskipToday && (
               <button
@@ -505,22 +540,29 @@ export function TaskList({
         </h2>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap gap-1.5">
-            {(["all", "daily", "weekly", "monthly", "once"] as const).map(
-              (cadence) => (
-                <button
-                  key={cadence}
-                  type="button"
-                  onClick={() => onFilterChange(cadence)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                    filterCadence === cadence
-                      ? "bg-emerald-500 text-slate-950"
-                      : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                  }`}
-                >
-                  {CADENCE_META[cadence].label}
-                </button>
-              )
-            )}
+            {(
+              [
+                "all",
+                "daily",
+                "custom",
+                "weekly",
+                "monthly",
+                "once",
+              ] as const
+            ).map((cadence) => (
+              <button
+                key={cadence}
+                type="button"
+                onClick={() => onFilterChange(cadence)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  filterCadence === cadence
+                    ? "bg-emerald-500 text-slate-950"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {CADENCE_META[cadence].label}
+              </button>
+            ))}
           </div>
 
           <select

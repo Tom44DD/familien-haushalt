@@ -29,7 +29,10 @@ import { useStreakAutoReset } from "@/hooks/useStreakAutoReset";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
 import { getBerlinTodayKey } from "@/lib/streakPause";
 import { type GoalWithPause, isTaskStreakPausedNow } from "@/lib/streakPauseState";
-import { isApprovedTaskHiddenUntilNextCycle } from "@/lib/taskCadenceReset";
+import {
+  isApprovedTaskHiddenUntilNextCycle,
+  isCustomTaskDueOnDate,
+} from "@/lib/taskCadenceReset";
 import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 const emptySubscribe = () => () => {};
@@ -86,13 +89,15 @@ function getCadenceRank(cadence: Cadence): number {
   switch (cadence) {
     case "daily":
       return 0;
-    case "weekly":
+    case "custom":
       return 1;
-    case "monthly":
+    case "weekly":
       return 2;
+    case "monthly":
+      return 3;
     case "once":
     default:
-      return 3;
+      return 4;
   }
 }
 
@@ -238,6 +243,14 @@ export default function HomePage() {
         }
         return true;
       }
+      if (t.cadence === "custom") {
+        if (!isCustomTaskDueOnDate(t, now)) return false;
+        if (t.skippedDate === todayKey) {
+          skippedCount += 1;
+          return false;
+        }
+        return true;
+      }
       return isDueOnceTodayOrOverdue(t, todayKey);
     });
 
@@ -306,7 +319,9 @@ export default function HomePage() {
       if (filterCadence !== "all") {
         const matchesCadence = t.cadence === filterCadence;
         const pinnedIntoDaily =
-          filterCadence === "daily" && isDueOnceTodayOrOverdue(t, todayKey);
+          filterCadence === "daily" &&
+          (isDueOnceTodayOrOverdue(t, todayKey) ||
+            (t.cadence === "custom" && isCustomTaskDueOnDate(t, now)));
         if (!matchesCadence && !pinnedIntoDaily) return false;
       }
       if (isApprovedTaskHiddenUntilNextCycle(t, now)) return false;
@@ -325,8 +340,12 @@ export default function HomePage() {
     });
 
     return [...filtered].sort((a, b) => {
-      const aSkipped = a.cadence === "daily" && a.skippedDate === todayKey;
-      const bSkipped = b.cadence === "daily" && b.skippedDate === todayKey;
+      const aSkipped =
+        (a.cadence === "daily" || a.cadence === "custom") &&
+        a.skippedDate === todayKey;
+      const bSkipped =
+        (b.cadence === "daily" || b.cadence === "custom") &&
+        b.skippedDate === todayKey;
       if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
 
       const rankDiff = getTaskStatusRank(a.status) - getTaskStatusRank(b.status);

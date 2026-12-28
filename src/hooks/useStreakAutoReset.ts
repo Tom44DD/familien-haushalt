@@ -9,8 +9,20 @@ import {
   type GoalWithPause,
   type TaskWithPause,
 } from "@/lib/streakPauseState";
-import { getCadencePeriodKey } from "@/lib/taskCadenceReset";
-import type { HouseholdState, StreakScheduleMode } from "@/types/household";
+import {
+  getCadencePeriodKey,
+  isCustomTaskDueOnDate,
+  shouldResetTaskStreakOnDate,
+} from "@/lib/taskCadenceReset";
+import type {
+  HouseholdState,
+  StreakScheduleMode,
+  TaskStreakConfig,
+} from "@/types/household";
+
+type StreakConfigWithPause = TaskStreakConfig & {
+  pausedUntil?: string;
+};
 
 type StateWithPause = HouseholdState & {
   streakPaused?: boolean;
@@ -22,6 +34,7 @@ type StateWithPause = HouseholdState & {
 
 type TaskWithSkipHistory = HouseholdState["tasks"][number] & {
   skippedDates?: string[];
+  streak?: StreakConfigWithPause;
 };
 
 type CommitStateFn = (
@@ -43,12 +56,19 @@ function isApprovedOutsideCurrentPeriod(
   if (task.status !== "approved" || task.cadence === "once") {
     return false;
   }
+  if (task.cadence === "custom" && !isCustomTaskDueOnDate(task, now)) {
+    return false;
+  }
   const updatedMs = Date.parse(task.updatedAt);
   if (!Number.isFinite(updatedMs)) {
     return false;
   }
-  const approvedPeriod = getCadencePeriodKey(task.cadence, new Date(updatedMs));
-  const currentPeriod = getCadencePeriodKey(task.cadence, now);
+  const approvedPeriod = getCadencePeriodKey(
+    task.cadence,
+    new Date(updatedMs),
+    task.recurrence
+  );
+  const currentPeriod = getCadencePeriodKey(task.cadence, now, task.recurrence);
   return approvedPeriod !== currentPeriod;
 }
 
@@ -109,7 +129,10 @@ export function useStreakAutoReset({
           t.skippedDate ?? "",
           ...(taskWithSkip.skippedDates ?? []),
         ].join(",");
-        return `${t.id}:${t.status}:${t.cadence}:${t.updatedAt}:${skipSig}:${t.streak?.count ?? 0}:${t.streak?.paused ? 1 : 0}:${(t as TaskWithPause).streak?.pausedUntil ?? ""}:${t.streak?.scheduleMode ?? ""}`;
+        const recSig = t.recurrence
+          ? `${t.recurrence.unit}:${t.recurrence.interval}:${t.recurrence.anchorDate}`
+          : "";
+        return `${t.id}:${t.status}:${t.cadence}:${recSig}:${t.updatedAt}:${skipSig}:${t.streak?.count ?? 0}:${t.streak?.lastApprovedDate ?? ""}:${t.streak?.paused ? 1 : 0}:${(taskWithSkip.streak?.pausedUntil ?? "")}:${t.streak?.scheduleMode ?? ""}`;
       }),
     ].join("|");
 
@@ -124,7 +147,17 @@ export function useStreakAutoReset({
     const periodReopenCount = state.tasks.filter((t) =>
       isApprovedOutsideCurrentPeriod(t, now)
     ).length;
-    const totalResetCount = dueResetCount + periodReopenCount;
+    const customStreakResetCount = state.tasks.filter((t) => {
+      if (t.cadence !== "custom" || !t.streak?.enabled) return false;
+      const s = (t as TaskWithSkipHistory).streak;
+      const taskPaused = isPauseActive(s?.paused, s?.pausedUntil, todayKey);
+      return shouldResetTaskStreakOnDate(t, todayKey, {
+        isPausedNow: globalPauseActive || taskPaused,
+        scheduleMode: t.streak.scheduleMode ?? scheduleMode,
+      });
+    }).length;
+    const totalResetCount =
+      dueResetCount + periodReopenCount + customStreakResetCount;
 
     if (totalResetCount === 0 && !hasExpiredPause) return;
 
@@ -161,9 +194,10 @@ export function useStreakAutoReset({
         });
 
         let reopenedCount = 0;
+        let customStreakResetAppliedCount = 0;
         const nextTasks = result.tasks.map((t) => {
-          const s = (t as TaskWithPause).streak;
-          const nextStreak =
+          const s = (t as TaskWithSkipHistory).streak;
+          const unpausedStreak: StreakConfigWithPause | undefined =
             s?.enabled &&
             s.paused &&
             s.pausedUntil &&
@@ -175,7 +209,34 @@ export function useStreakAutoReset({
                   pausedAt: undefined,
                   pausedUntil: undefined,
                 }
-              : t.streak;
+              : s;
+
+          let nextStreak = unpausedStreak;
+          if (t.cadence === "custom" && nextStreak?.enabled) {
+            const taskPaused = isPauseActive(
+              nextStreak.paused,
+              nextStreak.pausedUntil,
+              todayKey
+            );
+            const shouldReset = shouldResetTaskStreakOnDate(
+              { ...t, streak: nextStreak },
+              todayKey,
+              {
+                isPausedNow: prevGlobalActive || taskPaused,
+                scheduleMode:
+                  nextStreak.scheduleMode ??
+                  prevWithPause.streakScheduleMode ??
+                  "daily",
+              }
+            );
+            if (shouldReset) {
+              customStreakResetAppliedCount += 1;
+              nextStreak = {
+                ...nextStreak,
+                count: 0,
+              };
+            }
+          }
 
           if (isApprovedOutsideCurrentPeriod(t, cycleNow)) {
             reopenedCount += 1;
@@ -195,7 +256,8 @@ export function useStreakAutoReset({
           return t;
         });
 
-        const effectiveResetCount = result.resetCount + reopenedCount;
+        const effectiveResetCount =
+          result.resetCount + reopenedCount + customStreakResetAppliedCount;
         const clearGlobal =
           Boolean(prevWithPause.streakPaused) &&
           Boolean(prevWithPause.streakPausedUntil) &&
