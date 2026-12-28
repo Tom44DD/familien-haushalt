@@ -1,32 +1,54 @@
+import { redirect } from "next/navigation";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
 import { getSupabaseServer } from "@/lib/supabase";
+import { ImmoComparisonClient } from "@/components/immo/ImmoComparisonClient";
+import type { ImmoJournalRow } from "@/lib/immoExport";
 
 export const dynamic = "force-dynamic";
 
-interface Row {
+interface DbRow {
+  id: string;
+  booking_date: string;
+  doc_ref: string | null;
+  entry_type: "Einnahme" | "Ausgabe";
   category: string;
   allocatable: boolean | null;
+  status: "Bezahlt" | "Offen";
   income_eur: number | string | null;
   expense_eur: number | string | null;
+  note: string | null;
+  receipt_name: string | null;
 }
 
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 const toNum = (v: number | string | null | undefined) =>
   Number.isFinite(Number(v)) ? Number(v) : 0;
 
+function toCents(amount: number): number {
+  return Math.round(amount * 100);
+}
+
 export default async function AuswertungPage() {
   const session = await getVerifiedImmoSession();
+  if (!session) {
+    redirect("/immobilien/login");
+  }
+
   const supabase = getSupabaseServer();
 
   const { data, error } = await supabase
     .schema("immo")
     .from("journal_entries")
-    .select("category, allocatable, income_eur, expense_eur")
-    .eq("owner_user_id", session!.userId);
+    .select(
+      "id, booking_date, doc_ref, entry_type, category, allocatable, status, income_eur, expense_eur, note, receipt_name"
+    )
+    .eq("owner_user_id", session.userId)
+    .order("booking_date", { ascending: false });
 
   if (error) throw new Error(error.message);
 
-  const rows = (data ?? []) as Row[];
+  const rows = (data ?? []) as DbRow[];
+
   const byCategory = new Map<
     string,
     { income: number; expense: number; allocatableExpense: number }
@@ -54,16 +76,40 @@ export default async function AuswertungPage() {
     ...entries.map(([, v]) => Math.max(v.income, v.expense))
   );
 
+  const comparisonRows: ImmoJournalRow[] = rows.map((r) => {
+    const isIncome = r.entry_type === "Einnahme";
+    const amountCents = isIncome
+      ? toCents(toNum(r.income_eur))
+      : toCents(toNum(r.expense_eur));
+
+    return {
+      id: r.id,
+      entry_date: r.booking_date,
+      reference: r.doc_ref,
+      category: r.category,
+      entry_type: isIncome ? "income" : "expense",
+      allocatable: Boolean(r.allocatable),
+      status: r.status === "Bezahlt" ? "paid" : "open",
+      amount_cents: amountCents,
+      notes: r.note,
+      receipt_name: r.receipt_name,
+    };
+  });
+
   return (
-    <section className="space-y-6">
+    <section className="space-y-8">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Auswertung nach Kategorie</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Auswertung</h1>
         <p className="text-sm text-slate-400">
-          Basis für Nebenkostenabrechnung, WG-Cashflow und Steuerunterlagen.
+          Basis für Nebenkostenabrechnung, WG-Cashflow, Jahresvergleich und Steuerunterlagen.
         </p>
       </div>
 
+      <ImmoComparisonClient rows={comparisonRows} />
+
       <div className="space-y-3">
+        <h2 className="text-lg font-semibold tracking-tight">Nach Kategorie</h2>
+
         {entries.map(([category, v]) => (
           <div
             key={category}

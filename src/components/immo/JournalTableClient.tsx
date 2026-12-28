@@ -1,8 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import {
+  ALLOWED_RECEIPT_MIME,
+  MAX_RECEIPT_BYTES,
+} from "@/lib/immoReceipt";
 
 export interface ImmoJournalRow {
   id: string;
@@ -16,6 +20,10 @@ export interface ImmoJournalRow {
   allocatable: boolean | null;
   status: "Bezahlt" | "Offen";
   note: string | null;
+  receipt_path?: string | null;
+  receipt_name?: string | null;
+  receipt_mime?: string | null;
+  receipt_size?: number | null;
 }
 
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
@@ -30,6 +38,8 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [uploadTargetId, setUploadTargetId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -42,7 +52,8 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         row.doc_ref.toLowerCase().includes(q) ||
         row.category.toLowerCase().includes(q) ||
         (row.unit ?? "").toLowerCase().includes(q) ||
-        (row.note ?? "").toLowerCase().includes(q)
+        (row.note ?? "").toLowerCase().includes(q) ||
+        (row.receipt_name ?? "").toLowerCase().includes(q)
       );
     });
   }, [rows, filter, query]);
@@ -52,6 +63,21 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     const expense = filtered.reduce((sum, r) => sum + toNum(r.expense_eur), 0);
     return { income, expense, net: income - expense };
   }, [filtered]);
+
+  const exportUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    if (filter === "Einnahme" || filter === "Ausgabe") {
+      params.set("entryType", filter);
+    }
+    if (filter === "Offen") {
+      params.set("status", "Offen");
+    }
+    if (query.trim()) {
+      params.set("q", query.trim());
+    }
+    const qs = params.toString();
+    return qs ? `/api/immo/journal/export?${qs}` : "/api/immo/journal/export";
+  }, [filter, query]);
 
   async function handleToggleStatus(row: ImmoJournalRow) {
     const nextStatus = row.status === "Bezahlt" ? "Offen" : "Bezahlt";
@@ -95,8 +121,121 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     }
   }
 
+  async function handleOpenReceipt(row: ImmoJournalRow) {
+    setBusyId(row.id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/immo/journal/${row.id}/receipt`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.url) {
+        setFeedback(body.error ?? `Beleg konnte nicht geladen werden (${res.status}).`);
+        return;
+      }
+      window.open(body.url, "_blank", "noopener,noreferrer");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function triggerReceiptUpload(id: string) {
+    setFeedback(null);
+    setUploadTargetId(id);
+    fileInputRef.current?.click();
+  }
+
+  async function handleReceiptFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    const targetId = uploadTargetId;
+    e.target.value = "";
+    setUploadTargetId(null);
+
+    if (!file || !targetId) return;
+    if (!ALLOWED_RECEIPT_MIME.has(file.type)) {
+      setFeedback("Nur PDF, JPG, PNG oder WEBP sind als Beleg erlaubt.");
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_RECEIPT_BYTES) {
+      setFeedback("Beleg darf maximal 10 MB groß sein.");
+      return;
+    }
+
+    setBusyId(targetId);
+    setFeedback(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const res = await fetch(`/api/immo/journal/${targetId}/receipt`, {
+        method: "POST",
+        body: formData,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedback(body.error ?? `Beleg-Upload fehlgeschlagen (${res.status}).`);
+        return;
+      }
+
+      const receipt = body.receipt ?? {};
+      setRows((prev) =>
+        prev.map((r) =>
+          r.id === targetId
+            ? {
+                ...r,
+                receipt_path: receipt.receipt_path ?? "uploaded",
+                receipt_name: receipt.receipt_name ?? file.name,
+                receipt_mime: receipt.receipt_mime ?? file.type,
+                receipt_size: receipt.receipt_size ?? file.size,
+              }
+            : r
+        )
+      );
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleRemoveReceipt(id: string) {
+    setBusyId(id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/immo/journal/${id}/receipt`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setFeedback(body.error ?? `Beleg konnte nicht entfernt werden (${res.status}).`);
+        return;
+      }
+      setRows((prev) =>
+        prev.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                receipt_path: null,
+                receipt_name: null,
+                receipt_mime: null,
+                receipt_size: null,
+              }
+            : r
+        )
+      );
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return (
     <div className="space-y-4">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+        onChange={handleReceiptFileSelected}
+        className="hidden"
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex flex-wrap gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 p-1">
           {(
@@ -122,7 +261,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="search"
             value={query}
@@ -130,6 +269,18 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
             placeholder="Suche nach Beleg, WG-Zimmer, Notiz…"
             className="w-64 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500"
           />
+          <a
+            href={exportUrl}
+            className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+          >
+            CSV
+          </a>
+          <a
+            href={`${exportUrl}${exportUrl.includes("?") ? "&" : "?"}format=datev`}
+            className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25"
+          >
+            DATEV
+          </a>
           <Link
             href="/immobilien/neu"
             className="rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
@@ -182,6 +333,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                     : toNum(row.expense_eur);
                 const isBusy = busyId === row.id;
                 const isConfirming = confirmId === row.id;
+                const hasReceipt = Boolean(row.receipt_path || row.receipt_name);
 
                 return (
                   <tr key={row.id} className="hover:bg-slate-800/40">
@@ -190,6 +342,26 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                       <div className="font-medium text-slate-100">{row.doc_ref}</div>
                       {row.note && (
                         <div className="text-xs text-slate-400">{row.note}</div>
+                      )}
+                      {hasReceipt && (
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleOpenReceipt(row)}
+                            className="text-emerald-300 underline-offset-2 hover:underline disabled:opacity-50"
+                          >
+                            {row.receipt_name ?? "Beleg öffnen"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleRemoveReceipt(row.id)}
+                            className="text-slate-400 hover:text-rose-300 disabled:opacity-50"
+                          >
+                            entfernen
+                          </button>
+                        </div>
                       )}
                     </td>
                     <td className="px-4 py-3 text-slate-300">
@@ -247,14 +419,24 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => setConfirmId(row.id)}
-                          className="rounded-lg border border-rose-500/30 px-2.5 py-1 text-xs text-rose-300 transition hover:bg-rose-500/15 disabled:opacity-50"
-                        >
-                          Löschen
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => triggerReceiptUpload(row.id)}
+                            className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            {hasReceipt ? "Beleg ersetzen" : "Beleg"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmId(row.id)}
+                            className="rounded-lg border border-rose-500/30 px-2.5 py-1 text-xs text-rose-300 transition hover:bg-rose-500/15 disabled:opacity-50"
+                          >
+                            Löschen
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>

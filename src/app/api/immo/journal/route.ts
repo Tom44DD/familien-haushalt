@@ -18,7 +18,7 @@ const CreateImmoEntrySchema = z.object({
 export async function GET() {
   const session = await getVerifiedImmoSession();
   if (!session) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const supabase = getSupabaseServer();
@@ -39,7 +39,7 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await getVerifiedImmoSession();
   if (!session) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const body = await req.json().catch(() => null);

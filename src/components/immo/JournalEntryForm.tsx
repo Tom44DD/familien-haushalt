@@ -2,6 +2,10 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import {
+  ALLOWED_RECEIPT_MIME,
+  MAX_RECEIPT_BYTES,
+} from "@/lib/immoReceipt";
 
 const CATEGORIES = [
   "Kaltmiete / WG",
@@ -33,8 +37,34 @@ export function JournalEntryForm() {
   const [allocatable, setAllocatable] = useState(false);
   const [status, setStatus] = useState<"Bezahlt" | "Offen">("Bezahlt");
   const [note, setNote] = useState("");
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    setError(null);
+    const file = e.target.files?.[0] ?? null;
+    if (!file) {
+      setReceiptFile(null);
+      return;
+    }
+
+    if (!ALLOWED_RECEIPT_MIME.has(file.type)) {
+      setError("Nur PDF, JPG, PNG oder WEBP sind als Beleg erlaubt.");
+      e.target.value = "";
+      setReceiptFile(null);
+      return;
+    }
+
+    if (file.size <= 0 || file.size > MAX_RECEIPT_BYTES) {
+      setError("Beleg darf maximal 10 MB groß sein.");
+      e.target.value = "";
+      setReceiptFile(null);
+      return;
+    }
+
+    setReceiptFile(file);
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -67,14 +97,50 @@ export function JournalEntryForm() {
         body: JSON.stringify(payload),
       });
 
+      const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
         setError(
           typeof body.error === "string"
             ? body.error
             : `Speichern fehlgeschlagen (${res.status}).`
         );
         return;
+      }
+
+      const createdId =
+        body?.id ??
+        body?.entry?.id ??
+        body?.data?.id ??
+        null;
+
+      if (receiptFile) {
+        if (!createdId) {
+          setError(
+            "Buchung wurde gespeichert, aber die ID für den Beleg-Upload fehlte. Bitte Beleg über die Buchungsliste nachladen."
+          );
+          router.push("/immobilien/buchungen");
+          router.refresh();
+          return;
+        }
+
+        const formData = new FormData();
+        formData.append("file", receiptFile);
+
+        const uploadRes = await fetch(`/api/immo/journal/${createdId}/receipt`, {
+          method: "POST",
+          body: formData,
+        });
+
+        if (!uploadRes.ok) {
+          const uploadBody = await uploadRes.json().catch(() => ({}));
+          setError(
+            typeof uploadBody.error === "string"
+              ? `Buchung gespeichert, Beleg-Upload fehlgeschlagen: ${uploadBody.error}`
+              : `Buchung gespeichert, Beleg-Upload fehlgeschlagen (${uploadRes.status}).`
+          );
+          router.refresh();
+          return;
+        }
       }
 
       router.push("/immobilien/buchungen");
@@ -191,6 +257,30 @@ export function JournalEntryForm() {
       </label>
 
       <label className="space-y-1.5 text-sm md:col-span-2">
+        <span className="text-slate-300">Beleg / PDF (optional, max. 10 MB)</span>
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-700 bg-slate-950/80 px-4 py-3">
+          <input
+            type="file"
+            accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+            onChange={handleFileChange}
+            className="text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-500/20 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-emerald-300 hover:file:bg-emerald-500/30"
+          />
+          {receiptFile && (
+            <div className="flex items-center gap-2 text-xs text-slate-300">
+              <span className="truncate max-w-xs">{receiptFile.name}</span>
+              <button
+                type="button"
+                onClick={() => setReceiptFile(null)}
+                className="text-rose-400 hover:text-rose-300"
+              >
+                Entfernen
+              </button>
+            </div>
+          )}
+        </div>
+      </label>
+
+      <label className="space-y-1.5 text-sm md:col-span-2">
         <span className="text-slate-300">Notiz (optional)</span>
         <input
           type="text"
@@ -231,7 +321,11 @@ export function JournalEntryForm() {
           disabled={saving}
           className="rounded-xl bg-emerald-500 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
         >
-          {saving ? "Speichert…" : "Buchung speichern"}
+          {saving
+            ? receiptFile
+              ? "Speichert & lädt Beleg…"
+              : "Speichert…"
+            : "Buchung speichern"}
         </button>
       </div>
     </form>

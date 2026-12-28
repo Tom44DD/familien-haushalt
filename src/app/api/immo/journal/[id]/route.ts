@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
 import { getSupabaseServer } from "@/lib/supabase";
+import { IMMO_RECEIPT_BUCKET } from "@/lib/immoReceipt";
 
 const PatchImmoEntrySchema = z.object({
   status: z.enum(["Bezahlt", "Offen"]),
@@ -61,6 +62,36 @@ export async function DELETE(
   }
 
   const supabase = getSupabaseServer();
+
+  const { data: existing, error: fetchError } = await supabase
+    .schema("immo")
+    .from("journal_entries")
+    .select("id, receipt_path")
+    .eq("id", id)
+    .eq("owner_user_id", session.userId)
+    .maybeSingle();
+
+  if (fetchError) {
+    return NextResponse.json({ error: fetchError.message }, { status: 500 });
+  }
+
+  if (!existing) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+
+  if (existing.receipt_path) {
+    const { error: storageError } = await supabase.storage
+      .from(IMMO_RECEIPT_BUCKET)
+      .remove([existing.receipt_path]);
+
+    if (storageError) {
+      return NextResponse.json(
+        { error: `Storage cleanup failed: ${storageError.message}` },
+        { status: 500 }
+      );
+    }
+  }
+
   const { error, count } = await supabase
     .schema("immo")
     .from("journal_entries")
