@@ -15,14 +15,8 @@ type TaskLike = {
   streak?: StreakLike;
 };
 
-type StreakGoalLike = {
-  paused?: boolean;
-  pausedUntil?: string;
-};
-
 type HouseholdStateLike = {
   tasks?: TaskLike[];
-  streakGoals?: StreakGoalLike[];
   streakPaused?: boolean;
   streakPausedUntil?: string;
 };
@@ -98,7 +92,8 @@ function isTaskStreakPausedNow(
 }
 
 const VAPID_PUBLIC = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
-const VAPID_PRIVATE = process.env.NEXT_PUBLIC_VAPID_PRIVATE_KEY ?? "";
+const VAPID_PRIVATE =
+  process.env.VAPID_PRIVATE_KEY ?? process.env.NEXT_PUBLIC_VAPID_PRIVATE_KEY ?? "";
 const VAPID_SUBJECT = normalizeVapidSubject(
   process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
 );
@@ -204,7 +199,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const householdId = body.householdId ?? "default";
+  const householdId = (body.householdId || "default").trim();
   let query = supabase
     .from("push_subscriptions")
     .select("id, endpoint, p256dh, auth")
@@ -295,6 +290,7 @@ export async function POST(req: Request) {
   }
 
   const staleIds: string[] = [];
+  const errors: Array<{ id: string; statusCode?: number; message: string }> = [];
   let sent = 0;
 
   await Promise.all(
@@ -312,9 +308,23 @@ export async function POST(req: Request) {
         const statusCode =
           typeof err === "object" && err !== null && "statusCode" in err
             ? Number((err as { statusCode?: number }).statusCode)
-            : 0;
+            : undefined;
+        const message =
+          err instanceof Error
+            ? err.message
+            : typeof err === "object" && err !== null && "body" in err
+              ? String((err as { body?: unknown }).body)
+              : "Unknown push error";
+
         if (statusCode === 404 || statusCode === 410) {
           staleIds.push(sub.id);
+        } else {
+          errors.push({ id: sub.id, statusCode, message });
+          console.error("[push/notify] send failed", {
+            subId: sub.id,
+            statusCode,
+            message,
+          });
         }
       }
     })
@@ -324,5 +334,16 @@ export async function POST(req: Request) {
     await supabase.from("push_subscriptions").delete().in("id", staleIds);
   }
 
-  return NextResponse.json({ ok: true, sent, cleaned: staleIds.length });
+  if (dedupeKey && sent === 0) {
+    await supabase.from("push_dispatch_log").delete().eq("key", dedupeKey);
+  }
+
+  return NextResponse.json({
+    ok: true,
+    subscriptionsFound: (subs ?? []).length,
+    sent,
+    cleaned: staleIds.length,
+    failed: errors.length,
+    errors,
+  });
 }

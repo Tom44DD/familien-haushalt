@@ -119,7 +119,7 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   const mode = url.searchParams.get("mode") ?? "digest";
-  const householdId = url.searchParams.get("householdId") ?? "default";
+  const householdId = (url.searchParams.get("householdId") ?? "default").trim();
 
   const supabase = createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -194,6 +194,7 @@ export async function GET(req: Request) {
   }
 
   const staleIdSet = new Set<string>();
+  const errors: Array<{ id: string; statusCode?: number; message: string }> = [];
   let sent = 0;
 
   await Promise.all(
@@ -210,13 +211,20 @@ export async function GET(req: Request) {
       } catch (err: unknown) {
         const record =
           typeof err === "object" && err !== null
-            ? (err as { statusCode?: unknown; status?: unknown; body?: unknown })
+            ? (err as { statusCode?: unknown; status?: unknown; body?: unknown; message?: unknown })
             : {};
-        const statusCode = Number(record.statusCode ?? record.status ?? 0);
+        const statusCode = Number(record.statusCode ?? record.status ?? 0) || undefined;
 
         if (statusCode === 404 || statusCode === 410) {
           staleIdSet.add(sub.id);
         } else {
+          const message =
+            typeof record.message === "string"
+              ? record.message
+              : record.body !== undefined
+                ? String(record.body)
+                : "Unknown push error";
+          errors.push({ id: sub.id, statusCode, message });
           console.error("push_send_failed", {
             subId: sub.id,
             statusCode,
@@ -248,8 +256,11 @@ export async function GET(req: Request) {
   return NextResponse.json({
     ok: true,
     mode,
+    subscriptionsFound: (subs ?? []).length,
     sent,
     cleaned: deleteError ? 0 : staleIds.length,
+    failed: errors.length,
+    errors,
     ...(deleteError ? { deleteError } : {}),
     counts,
   });

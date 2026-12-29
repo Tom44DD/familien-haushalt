@@ -27,19 +27,20 @@ function getServiceClient() {
   });
 }
 
-async function verifyBearerIfConfigured(req: Request): Promise<boolean> {
+async function verifyBearerIfPresent(req: Request): Promise<boolean> {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
   const authHeader = req.headers.get("authorization");
 
   if (!authHeader?.startsWith("Bearer ")) {
-    // Falls Auth im Projekt aktiv erzwungen werden soll, hier auf false ändern
     return true;
   }
 
   if (!supabaseUrl || !anonKey) return true;
 
   const token = authHeader.slice("Bearer ".length).trim();
+  if (!token) return false;
+
   const authClient = createClient(supabaseUrl, anonKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
@@ -48,7 +49,7 @@ async function verifyBearerIfConfigured(req: Request): Promise<boolean> {
 }
 
 export async function POST(req: Request) {
-  if (!(await verifyBearerIfConfigured(req))) {
+  if (!(await verifyBearerIfPresent(req))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
