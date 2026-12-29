@@ -48,6 +48,17 @@ type NotifyBody =
       completedCount?: number;
       dateKey?: string;
       householdId?: string;
+    }
+  | {
+      event: "streak_milestone" | "streak_completed";
+      memberId?: string;
+      childName?: string;
+      streakTitle?: string;
+      streakCount?: number;
+      targetDays?: number;
+      rewardText?: string;
+      cycleKey?: string;
+      householdId?: string;
     };
 
 function normalizeVapidSubject(raw: string): string {
@@ -275,6 +286,54 @@ export async function POST(req: Request) {
       title: `Glückwunsch, ${childName}!`,
       body: `Toll gemacht – alle ${completedCount} täglichen Aufgaben für heute sind erledigt.`,
       tag: `daily-completed-${memberId}`,
+      url: "/",
+    };
+  } else if (
+    body.event === "streak_milestone" ||
+    body.event === "streak_completed"
+  ) {
+    const memberId = (body.memberId ?? "mia").trim();
+    const childName = (body.childName ?? "Mia").trim();
+    const streakTitle = body.streakTitle?.trim();
+    const streakCount = Math.max(1, Math.round(Number(body.streakCount) || 1));
+    const targetDays = body.targetDays
+      ? Math.max(streakCount, Math.round(Number(body.targetDays)))
+      : undefined;
+    const cycleKey = (body.cycleKey || getBerlinTodayKey()).trim();
+    const isCompleted = body.event === "streak_completed";
+
+    dedupeKey = `${body.event}:${householdId}:${memberId}:${streakTitle ?? "goal"}:${streakCount}:${cycleKey}`;
+    const { error: lockError } = await supabase
+      .from("push_dispatch_log")
+      .insert({ key: dedupeKey });
+
+    if (lockError) {
+      if (lockError.code === "23505") {
+        return NextResponse.json({
+          ok: true,
+          sent: 0,
+          cleaned: 0,
+          deduplicated: true,
+        });
+      }
+      return NextResponse.json({ error: lockError.message }, { status: 500 });
+    }
+
+    const dayWord = streakCount === 1 ? "Tag" : "Tage";
+    const progressPart = isCompleted
+      ? `Alle ${targetDays ?? streakCount} Tage sind geschafft!`
+      : `${streakCount} ${dayWord}${targetDays ? ` von ${targetDays}` : ""} in Folge geschafft!`;
+    const rewardPart = body.rewardText?.trim()
+      ? ` Bonus: ${body.rewardText.trim()}.`
+      : "";
+
+    query = query.eq("member_id", memberId);
+    payload = {
+      title: isCompleted
+        ? `Streak geschafft, ${childName}!`
+        : `Streak-Etappe für ${childName}!`,
+      body: `${streakTitle ? `„${streakTitle}“: ` : ""}${progressPart}${rewardPart}`,
+      tag: `streak-${body.event}-${memberId}`,
       url: "/",
     };
   } else {

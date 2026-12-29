@@ -1,23 +1,54 @@
 "use client";
 
+export type CelebrationVariant = "daily" | "streak_milestone" | "streak_completed";
+
 type DailyCompletionModalProps = {
   open: boolean;
+  variant?: CelebrationVariant;
   childName?: string;
-  completedCount: number;
+  completedCount?: number;
   skippedCount?: number;
+  streakTitle?: string;
+  streakCount?: number;
+  targetDays?: number;
+  rewardText?: string;
   onClose: () => void;
 };
 
 export function DailyCompletionModal({
   open,
+  variant = "daily",
   childName = "Mia",
-  completedCount,
+  completedCount = 0,
   skippedCount = 0,
+  streakTitle,
+  streakCount = 0,
+  targetDays,
+  rewardText,
   onClose,
 }: DailyCompletionModalProps) {
   if (!open) return null;
 
+  const isStreak = variant !== "daily";
+  const isCompleted = variant === "streak_completed";
   const taskWord = completedCount === 1 ? "Aufgabe" : "Aufgaben";
+  const dayWord = streakCount === 1 ? "Tag" : "Tage";
+
+  const eyebrow = isCompleted
+    ? "Streak geschafft"
+    : variant === "streak_milestone"
+      ? "Streak-Etappe geschafft"
+      : "Tagesziel geschafft";
+
+  const message = isStreak
+    ? `${streakTitle ? `„${streakTitle}“: ` : ""}${
+        isCompleted
+          ? `Alle ${targetDays ?? streakCount} Tage sind geschafft!`
+          : `${streakCount} ${dayWord}${targetDays ? ` von ${targetDays}` : ""} in Folge geschafft!`
+      }${rewardText ? ` Bonus: ${rewardText}.` : ""}`
+    : `Toll gemacht – alle ${completedCount} ${taskWord} für heute sind erledigt${
+        skippedCount > 0 ? ` (${skippedCount} heute ausgesetzt)` : ""
+      }.`;
 
   return (
     <div
@@ -80,18 +111,12 @@ export function DailyCompletionModal({
 
         <div className="space-y-1.5">
           <p className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
-            Tagesziel geschafft
+            {eyebrow}
           </p>
           <h3 id="daily-done-title" className="text-xl font-bold text-slate-100">
             Glückwunsch, {childName}!
           </h3>
-          <p className="text-sm text-slate-300">
-            Toll gemacht – alle {completedCount} {taskWord} für heute sind erledigt
-            {skippedCount > 0
-              ? ` (${skippedCount} heute ausgesetzt)`
-              : ""}
-            .
-          </p>
+          <p className="text-sm text-slate-300">{message}</p>
         </div>
 
         <button
