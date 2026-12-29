@@ -323,6 +323,8 @@ function sanitizeCustomTemplates(
           : "weekly";
       const min = Number(t.screenTimeMin);
       const eur = Number(t.moneyEur);
+      const recurrence =
+        cadence === "custom" ? sanitizeTaskRecurrence(t.recurrence) : undefined;
 
       return {
         id: typeof t.id === "string" && t.id.trim() ? t.id : `tpl-custom-${idx}`,
@@ -330,6 +332,7 @@ function sanitizeCustomTemplates(
         description: typeof t.description === "string" ? t.description.trim() : "",
         area: normalizeTemplateArea(t.area),
         cadence,
+        ...(recurrence ? { recurrence } : {}),
         assigneeId:
           typeof t.assigneeId === "string" && t.assigneeId.trim()
             ? t.assigneeId
@@ -337,7 +340,7 @@ function sanitizeCustomTemplates(
         rewardType,
         screenTimeMin: Number.isFinite(min) ? Math.max(0, Math.round(min)) : 0,
         moneyEur: Number.isFinite(eur) ? Math.max(0, Number(eur.toFixed(2))) : 0,
-      };
+      } as ChoreTemplate;
     })
     .filter((t) => t.title.length > 0 && !(deletedIds && deletedIds.has(t.id)));
 }

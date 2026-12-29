@@ -131,7 +131,7 @@ export function useStreakAutoReset({
         const recSig = t.recurrence
           ? `${t.recurrence.unit}:${t.recurrence.interval}:${t.recurrence.anchorDate}`
           : "";
-        return `${t.id}:${t.status}:${t.cadence}:${recSig}:${t.updatedAt}:${skipSig}:${t.streak?.count ?? 0}:${t.streak?.lastApprovedDate ?? ""}:${t.streak?.paused ? 1 : 0}:${(taskWithSkip.streak?.pausedUntil ?? "")}:${t.streak?.scheduleMode ?? ""}`;
+        return `${t.id}:${t.status}:${t.cadence}:${recSig}:${t.updatedAt}:${skipSig}:${t.streak?.count ?? 0}:${t.streak?.lastApprovedDate ?? ""}:${t.streak?.paused ? 1 : 0}:${taskWithSkip.streak?.pausedUntil ?? ""}:${t.streak?.scheduleMode ?? ""}`;
       }),
     ].join("|");
 
@@ -160,6 +160,9 @@ export function useStreakAutoReset({
 
     if (totalResetCount === 0 && !hasExpiredPause) return;
 
+    let appliedResetCount = 0;
+    let appliedPauseCleared = false;
+
     void Promise.resolve(
       commitState((prev) => {
         const cycleNow = new Date();
@@ -174,6 +177,7 @@ export function useStreakAutoReset({
           globalScheduleMode: prevWithPause.streakScheduleMode ?? "daily",
         });
 
+        let goalPauseCleared = false;
         const nextGoals = (prev.streakGoals ?? []).map((g) => {
           const gWithUntil = g as GoalWithPause;
           if (
@@ -181,6 +185,7 @@ export function useStreakAutoReset({
             gWithUntil.pausedUntil &&
             !isPauseActive(gWithUntil.paused, gWithUntil.pausedUntil, todayKey)
           ) {
+            goalPauseCleared = true;
             return {
               ...g,
               paused: false,
@@ -194,13 +199,22 @@ export function useStreakAutoReset({
 
         let reopenedCount = 0;
         let customStreakResetAppliedCount = 0;
+        let taskPauseCleared = false;
+
         const nextTasks = result.tasks.map((t) => {
           const s = (t as TaskWithSkipHistory).streak;
-          const unpausedStreak: StreakConfigWithPause | undefined =
+          const shouldClearTaskPause = Boolean(
             s?.enabled &&
-            s.paused &&
-            s.pausedUntil &&
-            !isPauseActive(s.paused, s.pausedUntil, todayKey)
+              s.paused &&
+              s.pausedUntil &&
+              !isPauseActive(s.paused, s.pausedUntil, todayKey)
+          );
+          if (shouldClearTaskPause) {
+            taskPauseCleared = true;
+          }
+
+          const unpausedStreak: StreakConfigWithPause | undefined =
+            shouldClearTaskPause && s
               ? {
                   ...s,
                   paused: false,
@@ -262,14 +276,15 @@ export function useStreakAutoReset({
           Boolean(prevWithPause.streakPausedUntil) &&
           !prevGlobalActive;
 
-        const changedGoals = nextGoals.some(
-          (g, i) => g !== (prev.streakGoals ?? [])[i]
-        );
+        const pauseCleared = clearGlobal || goalPauseCleared || taskPauseCleared;
         const changedTasks =
           effectiveResetCount > 0 ||
           nextTasks.some((t, i) => t !== prev.tasks[i]);
 
-        if (!clearGlobal && !changedGoals && !changedTasks) return prev;
+        if (!pauseCleared && !goalPauseCleared && !changedTasks) return prev;
+
+        appliedResetCount = effectiveResetCount;
+        appliedPauseCleared = pauseCleared;
 
         let nextLog = prev.activityLog;
         if (effectiveResetCount > 0) {
@@ -280,7 +295,7 @@ export function useStreakAutoReset({
             message: `${effectiveResetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`,
           });
         }
-        if (clearGlobal || changedGoals || changedTasks) {
+        if (pauseCleared) {
           nextLog = appendActivityLog(nextLog, {
             actorId: "system",
             actorName: "System",
@@ -305,10 +320,12 @@ export function useStreakAutoReset({
         } as HouseholdState;
       })
     ).then(() => {
-      if (totalResetCount > 0) {
+      if (appliedResetCount > 0) {
         onResetNotice(
-          `${totalResetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
+          `${appliedResetCount} wiederkehrende Aufgabe(n) automatisch zurückgesetzt.`
         );
+      } else if (appliedPauseCleared) {
+        onResetNotice("Abgelaufene Streak-Pause automatisch beendet.");
       }
     });
   }, [
