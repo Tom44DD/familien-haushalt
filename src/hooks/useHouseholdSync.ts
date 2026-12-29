@@ -97,8 +97,18 @@ function mergeMembersPreservingBalances(
     }
 
     const local = localById.get(member.id);
-    if (!local || !preferLocalBalances) {
+    if (!local) {
       return member;
+    }
+
+    if (!preferLocalBalances) {
+      return {
+        ...member,
+        streakDays: Math.max(
+          Number(member.streakDays) || 0,
+          Number(local.streakDays) || 0
+        ),
+      };
     }
 
     return {
@@ -124,7 +134,7 @@ function mergeTasksPreservingStreak(
   fallbackTasks: ChoreTask[],
   preferLocalStreak: boolean
 ): ChoreTask[] {
-  if (!preferLocalStreak || fallbackTasks.length === 0) {
+  if (fallbackTasks.length === 0) {
     return incomingTasks;
   }
 
@@ -139,15 +149,22 @@ function mergeTasksPreservingStreak(
 
     const incomingCount = Number(task.streak.count) || 0;
     const prevCount = Number(prev.streak.count) || 0;
-    if (incomingCount < prevCount) {
+    const incomingDate = task.streak.lastApprovedDate ?? "";
+    const prevDate = prev.streak.lastApprovedDate ?? "";
+
+    const localIsNewer = prevDate > incomingDate;
+    const shouldKeepLocalStreak =
+      (preferLocalStreak && incomingCount < prevCount) ||
+      (localIsNewer && incomingCount <= prevCount);
+
+    if (shouldKeepLocalStreak) {
       return {
         ...task,
         streak: {
           ...prev.streak,
           ...task.streak,
-          count: prevCount,
-          lastApprovedDate:
-            task.streak.lastApprovedDate ?? prev.streak.lastApprovedDate,
+          count: Math.max(incomingCount, prevCount),
+          lastApprovedDate: prevDate || incomingDate || undefined,
         },
       };
     }

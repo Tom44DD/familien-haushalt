@@ -541,7 +541,7 @@ export async function saveHouseholdStateToSupabase(
       sort_order: index,
       skipped_date: t.skippedDate ?? null,
       skipped_dates: skippedDates,
-      ...(t.streak ? { streak: t.streak } : {}),
+      ...(t.streak !== undefined ? { streak: t.streak } : {}),
     };
   });
 

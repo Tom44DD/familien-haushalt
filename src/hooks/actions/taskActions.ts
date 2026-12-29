@@ -333,6 +333,8 @@ export function applyApproveTask(
   let didIncrementStreak = false;
 
   if (prevStreak) {
+    const isSameDay = prevStreak.lastApprovedDate === today;
+
     if (target.cadence === "custom") {
       const canIncrement = shouldIncrementTaskStreakOnApproval(
         target,
@@ -348,10 +350,10 @@ export function applyApproveTask(
         state: stateWithPause,
       });
 
-      if (!canIncrement) {
+      if (isSameDay || !canIncrement) {
         nextStreak = {
           ...prevStreak,
-          lastApprovedDate: today,
+          lastApprovedDate: prevStreak.lastApprovedDate ?? today,
         };
       } else if (prevStreak.count > 0 && hasValidGap) {
         nextStreak = {
@@ -370,13 +372,12 @@ export function applyApproveTask(
       } else {
         nextStreak = {
           ...prevStreak,
-          count: prevStreak.count + 1,
+          count: 1,
           lastApprovedDate: today,
         };
         didIncrementStreak = true;
       }
     } else {
-      const isSameDay = prevStreak.lastApprovedDate === today;
       const isConsecutive =
         prevStreak.lastApprovedDate === yesterday ||
         (prevStreak.count > 0 &&

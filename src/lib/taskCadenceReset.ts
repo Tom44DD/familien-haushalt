@@ -223,6 +223,18 @@ export function shouldIncrementTaskStreakOnApproval(
       return false;
     }
     if (streak.lastApprovedDate) {
+      const lastIdx = parseDateKeyToUtcDayIndex(streak.lastApprovedDate);
+      const approvalIdx = parseDateKeyToUtcDayIndex(approvalDateKey);
+      const rec = task.recurrence
+        ? normalizeTaskRecurrence(task.recurrence, now)
+        : undefined;
+      const anchorIdx = rec?.anchorDate
+        ? parseDateKeyToUtcDayIndex(rec.anchorDate)
+        : null;
+
+      // Nur dann als gleicher Bucket blockieren, wenn anchorDate mit dem
+      // bisherigen Zyklus konsistent ist; bei nachträglicher Anchor-Änderung
+      // nicht dauerhaft blockieren.
       const lastBucket = getCustomBucketIndex(
         task.recurrence,
         streak.lastApprovedDate,
@@ -233,10 +245,14 @@ export function shouldIncrementTaskStreakOnApproval(
         approvalDateKey,
         now
       );
+
       if (
         lastBucket !== null &&
         currentBucket !== null &&
-        lastBucket === currentBucket
+        lastBucket === currentBucket &&
+        lastIdx !== null &&
+        approvalIdx !== null &&
+        (anchorIdx === null || lastIdx >= anchorIdx || approvalIdx >= anchorIdx)
       ) {
         return false;
       }
