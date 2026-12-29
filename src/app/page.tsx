@@ -126,7 +126,15 @@ export default function HomePage() {
   const { state, syncStatus, syncError, commitState } =
     useHouseholdSync(cloudEnabled);
 
-  const [selectedUserId, setSelectedUserId] = useState<string>("mia");
+  const members: FamilyMember[] =
+    state.members.length > 0 ? state.members : INITIAL_HOUSEHOLD_STATE.members;
+
+  const defaultChildId = useMemo(
+    () => members.find((m) => m.role === "child")?.id ?? members[0]?.id ?? "mia",
+    [members]
+  );
+
+  const [selectedUserId, setSelectedUserId] = useState<string>(defaultChildId);
   const [sessionOverrideUserId, setSessionOverrideUserId] = useState<{
     sessionKey: string;
     memberId: string;
@@ -150,9 +158,6 @@ export default function HomePage() {
     () => (state.streakGoals ?? []) as GoalWithPause[],
     [state.streakGoals]
   );
-
-  const members: FamilyMember[] =
-    state.members.length > 0 ? state.members : INITIAL_HOUSEHOLD_STATE.members;
 
   const { isChildAccount, activeUserId, clearLinkedAccount } =
     useActiveHouseholdMember({
@@ -198,10 +203,10 @@ export default function HomePage() {
   const activeUser: FamilyMember = useMemo(
     () =>
       members.find((m) => m.id === activeUserId) ??
-      members.find((m) => m.id === "mia") ??
+      members.find((m) => m.id === defaultChildId) ??
       members[0] ??
       INITIAL_HOUSEHOLD_STATE.members[0],
-    [members, activeUserId]
+    [members, activeUserId, defaultChildId]
   );
 
   const isParent =
@@ -212,18 +217,25 @@ export default function HomePage() {
     return members.find((m) => m.role === "child");
   }, [isChildAccount, activeUser, members]);
 
-  const childId = childMember?.id ?? "mia";
+  const childId = childMember?.id ?? defaultChildId;
   const isChildContext = isChildAccount || activeUser.id === childId;
 
+  const todayKey = mounted ? getBerlinTodayKey() : "";
+
   const { miaDailyTasks, miaSkippedTodayCount } = useMemo(() => {
-    const todayKey = getBerlinTodayKey();
+    if (!todayKey) {
+      return { miaDailyTasks: [] as ChoreTask[], miaSkippedTodayCount: 0 };
+    }
     const now = new Date();
     const globalPaused = Boolean(stateWithPause.streakPaused);
 
-    const tasks = state.tasks.filter((t) => {
+    const tasks: ChoreTask[] = [];
+    let skippedCount = 0;
+
+    for (const t of state.tasks) {
       const isForChild = t.assigneeId === childId || t.assigneeId === "any";
-      if (!isForChild) return false;
-      if (isApprovedTaskHiddenUntilNextCycle(t, now)) return false;
+      if (!isForChild) continue;
+      if (isApprovedTaskHiddenUntilNextCycle(t, now)) continue;
       if (
         isTaskStreakPausedNow(
           t,
@@ -233,51 +245,38 @@ export default function HomePage() {
           todayKey
         )
       ) {
-        return false;
+        continue;
       }
 
       if (t.cadence === "daily") {
-        return t.skippedDate !== todayKey;
+        if (t.skippedDate === todayKey) {
+          skippedCount += 1;
+        } else {
+          tasks.push(t);
+        }
+        continue;
       }
-      if (t.cadence === "custom") {
-        if (!isCustomTaskDueOnDate(t, now)) return false;
-        return t.skippedDate !== todayKey;
-      }
-      return isDueOnceTodayOrOverdue(t, todayKey);
-    });
 
-    const skippedCount = state.tasks.reduce((acc, t) => {
-      const isForChild = t.assigneeId === childId || t.assigneeId === "any";
-      if (!isForChild) return acc;
-      if (isApprovedTaskHiddenUntilNextCycle(t, now)) return acc;
-      if (
-        isTaskStreakPausedNow(
-          t,
-          globalPaused,
-          globalPausedUntil,
-          streakGoalsWithPause,
-          todayKey
-        )
-      ) {
-        return acc;
+      if (t.cadence === "custom") {
+        if (!isCustomTaskDueOnDate(t, now)) continue;
+        if (t.skippedDate === todayKey) {
+          skippedCount += 1;
+        } else {
+          tasks.push(t);
+        }
+        continue;
       }
-      if (t.cadence === "daily" && t.skippedDate === todayKey) {
-        return acc + 1;
+
+      if (isDueOnceTodayOrOverdue(t, todayKey)) {
+        tasks.push(t);
       }
-      if (
-        t.cadence === "custom" &&
-        isCustomTaskDueOnDate(t, now) &&
-        t.skippedDate === todayKey
-      ) {
-        return acc + 1;
-      }
-      return acc;
-    }, 0);
+    }
 
     return { miaDailyTasks: tasks, miaSkippedTodayCount: skippedCount };
   }, [
     state.tasks,
     childId,
+    todayKey,
     stateWithPause.streakPaused,
     globalPausedUntil,
     streakGoalsWithPause,
@@ -332,18 +331,10 @@ export default function HomePage() {
     [state.tasks, editingTaskId]
   );
 
-  const visibleTasks = useMemo(() => {
-    const todayKey = getBerlinTodayKey();
+  const activeTasksForCards = useMemo(() => {
+    if (!todayKey) return state.tasks;
     const now = new Date();
-    const filtered = state.tasks.filter((t) => {
-      if (filterCadence !== "all") {
-        const matchesCadence = t.cadence === filterCadence;
-        const pinnedIntoDaily =
-          filterCadence === "daily" &&
-          (isDueOnceTodayOrOverdue(t, todayKey) ||
-            (t.cadence === "custom" && isCustomTaskDueOnDate(t, now)));
-        if (!matchesCadence && !pinnedIntoDaily) return false;
-      }
+    return state.tasks.filter((t) => {
       if (isApprovedTaskHiddenUntilNextCycle(t, now)) return false;
       if (
         isTaskStreakPausedNow(
@@ -358,12 +349,34 @@ export default function HomePage() {
       }
       return true;
     });
+  }, [
+    state.tasks,
+    todayKey,
+    stateWithPause.streakPaused,
+    globalPausedUntil,
+    streakGoalsWithPause,
+  ]);
+
+  const visibleTasks = useMemo(() => {
+    const now = new Date();
+    const filtered = activeTasksForCards.filter((t) => {
+      if (filterCadence === "all") return true;
+      const matchesCadence = t.cadence === filterCadence;
+      const pinnedIntoDaily =
+        filterCadence === "daily" &&
+        todayKey !== "" &&
+        (isDueOnceTodayOrOverdue(t, todayKey) ||
+          (t.cadence === "custom" && isCustomTaskDueOnDate(t, now)));
+      return matchesCadence || pinnedIntoDaily;
+    });
 
     return [...filtered].sort((a, b) => {
       const aSkipped =
+        todayKey !== "" &&
         (a.cadence === "daily" || a.cadence === "custom") &&
         a.skippedDate === todayKey;
       const bSkipped =
+        todayKey !== "" &&
         (b.cadence === "daily" || b.cadence === "custom") &&
         b.skippedDate === todayKey;
       if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
@@ -371,13 +384,15 @@ export default function HomePage() {
       const rankDiff = getTaskStatusRank(a.status) - getTaskStatusRank(b.status);
       if (rankDiff !== 0) return rankDiff;
 
-      const aOverdue = isOverdueOnceTask(a, todayKey);
-      const bOverdue = isOverdueOnceTask(b, todayKey);
-      if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
+      if (todayKey !== "") {
+        const aOverdue = isOverdueOnceTask(a, todayKey);
+        const bOverdue = isOverdueOnceTask(b, todayKey);
+        if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
 
-      const aPinned = isDueOnceTodayOrOverdue(a, todayKey);
-      const bPinned = isDueOnceTodayOrOverdue(b, todayKey);
-      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+        const aPinned = isDueOnceTodayOrOverdue(a, todayKey);
+        const bPinned = isDueOnceTodayOrOverdue(b, todayKey);
+        if (aPinned !== bPinned) return aPinned ? -1 : 1;
+      }
 
       const cadenceDiff = getCadenceRank(a.cadence) - getCadenceRank(b.cadence);
       if (cadenceDiff !== 0) return cadenceDiff;
@@ -389,13 +404,7 @@ export default function HomePage() {
         sensitivity: "base",
       });
     });
-  }, [
-    state.tasks,
-    stateWithPause.streakPaused,
-    globalPausedUntil,
-    streakGoalsWithPause,
-    filterCadence,
-  ]);
+  }, [activeTasksForCards, filterCadence, todayKey]);
 
   const openForAllTasks = useMemo(
     () => visibleTasks.filter((t) => isOpenForAllTask(t)),
@@ -427,7 +436,7 @@ export default function HomePage() {
     setSessionOverrideUserId(null);
     clearLinkedAccount();
     pin.lockParentMode();
-    setSelectedUserId("mia");
+    setSelectedUserId(defaultChildId);
     void auth.handleSignOut();
   }
 
@@ -505,9 +514,9 @@ export default function HomePage() {
         onSelectMember={selectMember}
         onLockParent={() => {
           pin.lockParentMode();
-          setSelectedUserId("mia");
+          setSelectedUserId(defaultChildId);
           if (sessionKey) {
-            setSessionOverrideUserId({ sessionKey, memberId: "mia" });
+            setSessionOverrideUserId({ sessionKey, memberId: defaultChildId });
           }
         }}
         onSignOut={handleSignOut}
@@ -539,7 +548,7 @@ export default function HomePage() {
 
       <MemberCards
         members={headerMembers}
-        tasks={visibleTasks}
+        tasks={activeTasksForCards}
         activeUserId={activeUser.id}
         isParent={isParent}
         onMarkCompleted={actions.markCompleted}

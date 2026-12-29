@@ -7,6 +7,10 @@ import {
   ALLOWED_RECEIPT_MIME,
   MAX_RECEIPT_BYTES,
 } from "@/lib/immoReceipt";
+import {
+  JournalEditModal,
+  type EditableJournalEntry,
+} from "@/components/immo/JournalEditModal";
 
 export interface ImmoJournalRow {
   id: string;
@@ -42,21 +46,31 @@ interface JournalGroup {
 }
 
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+const deDate = new Intl.DateTimeFormat("de-DE", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+});
 const toNum = (v: number | string | null | undefined) =>
   Number.isFinite(Number(v)) ? Number(v) : 0;
+
+function formatGermanDate(iso: string): string {
+  const m = iso.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  return deDate.format(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+}
 
 function deriveGroupKey(row: ImmoJournalRow): string {
   const ref = row.doc_ref.trim().toUpperCase();
   const unit = (row.unit ?? "WE 14 Gesamt").trim().toUpperCase();
 
-  // Deckt z. B. ABR-2026-08-... und ABR-2026-08-2026-08-... ab
   const abrMatch = ref.match(/^(ABR-\d{4}-\d{2})/);
   if (abrMatch) {
-    return `${abrMatch[1]}::${unit}`;
+    return abrMatch[1];
   }
 
   const suffixStripped = ref.replace(
-    /[-_\s]*(MIETE|NK|VERW|WEG|PUFFER|GESAMT|\d+)$/i,
+    /[-_\s]*(Z1|Z2|KELLER|WE14|MIETE|NK|VERW|WEG|PUFFER|STROM|INTERNET|GESAMT|\d+)$/i,
     ""
   );
   if (suffixStripped !== ref && suffixStripped.length >= 4) {
@@ -76,6 +90,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   const [feedback, setFeedback] = useState<string | null>(null);
   const [uploadTargetId, setUploadTargetId] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [editingEntry, setEditingEntry] = useState<EditableJournalEntry | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered = useMemo(() => {
@@ -118,6 +133,12 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       const primaryReceiptRow =
         groupRows.find((r) => Boolean(r.receipt_path || r.receipt_name)) ?? null;
 
+      const uniqueUnits = Array.from(
+        new Set(groupRows.map((r) => r.unit ?? "WE 14 Gesamt"))
+      );
+      const unitSummary =
+        uniqueUnits.length > 1 ? `${uniqueUnits.length} Einheiten` : uniqueUnits[0];
+
       const keyParts = key.split("::");
       const baseRef = isCollapsible
         ? key.startsWith("ABR-")
@@ -129,7 +150,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         key,
         baseRef,
         bookingDate: groupRows[0].booking_date,
-        unit: groupRows[0].unit ?? "WE 14 Gesamt",
+        unit: unitSummary,
         rows: groupRows,
         income,
         expense,
@@ -170,6 +191,24 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
 
   function toggleGroup(key: string) {
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  function openEditModal(row: ImmoJournalRow) {
+    setFeedback(null);
+    setConfirmId(null);
+    setEditingEntry({
+      id: row.id,
+      booking_date: row.booking_date,
+      doc_ref: row.doc_ref,
+      entry_type: row.entry_type,
+      income_eur: toNum(row.income_eur),
+      expense_eur: toNum(row.expense_eur),
+      category: row.category,
+      unit: row.unit ?? "WE 14 Gesamt",
+      allocatable: Boolean(row.allocatable),
+      status: row.status,
+      note: row.note,
+    });
   }
 
   async function handleToggleStatus(row: ImmoJournalRow) {
@@ -340,7 +379,11 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         }`}
       >
         <td className="px-3 py-3 whitespace-nowrap text-slate-300">
-          {isChild ? <span className="pl-5 text-slate-500">↳</span> : row.booking_date}
+          {isChild ? (
+            <span className="pl-5 text-slate-500">↳</span>
+          ) : (
+            formatGermanDate(row.booking_date)
+          )}
         </td>
         <td className="max-w-[260px] px-3 py-3">
           <div className="truncate font-semibold text-slate-100" title={row.doc_ref}>
@@ -435,6 +478,14 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
             </div>
           ) : (
             <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => openEditModal(row)}
+                className="rounded-lg border border-[#242E42] bg-[#171E2E] px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50"
+              >
+                Bearbeiten
+              </button>
               <button
                 type="button"
                 disabled={isBusy}
@@ -603,6 +654,41 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
           </table>
         </div>
       </div>
+
+      <JournalEditModal
+        entry={editingEntry}
+        onClose={() => setEditingEntry(null)}
+        onSaved={(updated) => {
+          const nextType: "Einnahme" | "Ausgabe" =
+            updated.entry_type ??
+            (Number(updated.income_eur) > 0 ? "Einnahme" : "Ausgabe");
+
+          setRows((prev) =>
+            prev.map((r) =>
+              r.id === updated.id
+                ? {
+                    ...r,
+                    booking_date: updated.booking_date,
+                    doc_ref: updated.doc_ref,
+                    entry_type: nextType,
+                    income_eur: updated.income_eur,
+                    expense_eur: updated.expense_eur,
+                    category: updated.category,
+                    unit: updated.unit,
+                    allocatable: updated.allocatable,
+                    status: updated.status,
+                    note: updated.note,
+                  }
+                : r
+            )
+          );
+          router.refresh();
+        }}
+        onDeleted={(deletedId) => {
+          setRows((prev) => prev.filter((r) => r.id !== deletedId));
+          router.refresh();
+        }}
+      />
     </div>
   );
 }
@@ -626,7 +712,7 @@ function FragmentGroupRows({
     <Fragment>
       <tr className="group bg-[#141B2B]/80 transition hover:bg-[#1B2438]">
         <td className="px-3 py-3 whitespace-nowrap text-slate-300">
-          {group.bookingDate}
+          {formatGermanDate(group.bookingDate)}
         </td>
         <td className="max-w-[280px] px-3 py-3">
           <button

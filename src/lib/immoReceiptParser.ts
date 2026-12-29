@@ -299,7 +299,10 @@ function extractMoneyAfterLabel(text: string, labelPattern: RegExp): number | nu
   return match?.[1] ? parseGermanMoney(match[1].replace(/^-/, "")) : null;
 }
 
-function extractSummaryRowNumbers(normalized: string, anchor: "Summe" | "Auskehrung"): number[] {
+function extractSummaryRowNumbers(
+  normalized: string,
+  anchor: "Summe" | "Auskehrung"
+): number[] {
   const lines = normalized
     .split("\n")
     .map((l) => l.trim())
@@ -344,7 +347,6 @@ export function extractLivingConceptsSplits(
   const sumNums = extractSummaryRowNumbers(normalized, "Summe");
   const auskehrungNums = extractSummaryRowNumbers(normalized, "Auskehrung");
 
-  // Typische Spaltenfolge in Auskehrung: [Kaltmiete, NK, (optional Keller), Gesamt-Auskehrung]
   const auskehrungTotal =
     auskehrungNums.length >= 2 ? auskehrungNums[auskehrungNums.length - 1] : null;
   const auskehrungRent = auskehrungNums[0] ?? null;
@@ -369,7 +371,6 @@ export function extractLivingConceptsSplits(
   let strom: number | null = null;
   let internet: number | null = null;
   if (sumNums.length >= 5) {
-    // Im November-Layout: [Kaltmiete, NK, Strom, Internet, Keller, Summe]
     const candidates = sumNums.slice(2, -1).filter((v) => v > 0);
     if (candidates.length >= 2) {
       strom = candidates[0];
@@ -483,6 +484,82 @@ export async function extractReceiptDraftWithVision(params: {
   mimeType: string;
   fileName: string;
 }): Promise<{ draft: ParsedReceiptDraft; splits: ParsedJournalSplit[] } | null> {
-  void params;
-  return null;
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+
+  const prompt = [
+    "Analysiere diesen Immobilien-Beleg / diese Monatsabrechnung (WE 14 / Living Concepts) und gib NUR valides JSON zurück.",
+    'Format: {"draft":{"bookingDate":"YYYY-MM-DD|null","docRef":"string|null","entryType":"Einnahme|Ausgabe|null","amountEur":number|null,"category":"string|null","allocatable":boolean|null,"note":"string|null","confidence":"low|medium|high"},"splits":[{"entryType":"Einnahme|Ausgabe","category":"string","unit":"string","docRef":"string","amountEur":number,"allocatable":boolean,"status":"Bezahlt|Offen","note":"string","excludeFromMonthlyContribution":boolean}]}',
+    `Dateiname: ${params.fileName}`,
+  ].join("\n");
+
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType: params.mimeType,
+                  data: params.fileBuffer.toString("base64"),
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: { responseMimeType: "application/json" },
+      }),
+    }
+  );
+
+  if (!res.ok) return null;
+
+  const payload = (await res.json().catch(() => null)) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  } | null;
+  const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawJson) return null;
+
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      draft?: Partial<ParsedReceiptDraft> | null;
+      splits?: ParsedJournalSplit[] | null;
+    };
+
+    const draft: ParsedReceiptDraft = {
+      bookingDate: parsed.draft?.bookingDate ?? null,
+      docRef:
+        parsed.draft?.docRef ??
+        extractDocRefFromText("", params.fileName, parsed.draft?.bookingDate ?? undefined),
+      entryType: parsed.draft?.entryType ?? null,
+      amountEur:
+        typeof parsed.draft?.amountEur === "number" && Number.isFinite(parsed.draft.amountEur)
+          ? parsed.draft.amountEur
+          : null,
+      category: parsed.draft?.category ?? null,
+      allocatable: parsed.draft?.allocatable ?? null,
+      note: parsed.draft?.note ?? null,
+      confidence: parsed.draft?.confidence ?? "medium",
+      source: "vision",
+    };
+
+    const splits = Array.isArray(parsed.splits)
+      ? parsed.splits.filter(
+          (s) =>
+            s &&
+            (s.entryType === "Einnahme" || s.entryType === "Ausgabe") &&
+            typeof s.amountEur === "number" &&
+            Number.isFinite(s.amountEur)
+        )
+      : [];
+
+    return { draft, splits };
+  } catch {
+    return null;
+  }
 }

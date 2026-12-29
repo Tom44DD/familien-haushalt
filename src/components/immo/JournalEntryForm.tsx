@@ -15,7 +15,8 @@ const CATEGORIES = [
   "Versicherung",
   "Notarkosten",
   "Grundbuchkosten",
-  "Steuer / Buchhaltung",
+  "Steuern",
+  "Verwaltung / Buchhaltung",
   "Sonstiges",
 ];
 
@@ -89,8 +90,21 @@ function mapCategory(rawCategory: string | null): string | null {
   ) {
     return "Grundbuchkosten";
   }
-  if (normalized.includes("steuer") || normalized.includes("buchhalt")) {
-    return "Steuer / Buchhaltung";
+  if (
+    normalized.includes("steuerberater") ||
+    normalized.includes("verwalter") ||
+    normalized.includes("verwaltung") ||
+    normalized.includes("buchhalt")
+  ) {
+    return "Verwaltung / Buchhaltung";
+  }
+  if (
+    normalized.includes("grunderwerb") ||
+    normalized.includes("grundsteuer") ||
+    normalized.includes("finanzamt") ||
+    normalized.includes("steuer")
+  ) {
+    return "Steuern";
   }
   return "Sonstiges";
 }
@@ -101,12 +115,25 @@ function isPlaceholderMonthRef(ref: string): boolean {
   );
 }
 
+function unitCode(unit: string): string {
+  switch (unit) {
+    case "WG-Zimmer 1":
+      return "Z1";
+    case "WG-Zimmer 2":
+      return "Z2";
+    case "Kellerabteil":
+      return "KELLER";
+    default:
+      return "WE14";
+  }
+}
+
 function extractSplitSuffix(ownRef: string, baseRef: string): string | null {
   const trimmed = ownRef.trim();
   if (!trimmed || isPlaceholderMonthRef(trimmed)) return null;
 
   const knownSuffix = trimmed.match(
-    /-(MIETE|NK|VERW|WEG|PUFFER|STROM|INTERNET)$/i
+    /-(Z1|Z2|KELLER|WE14|MIETE|NK|VERW|WEG|PUFFER|STROM|INTERNET)$/i
   );
   if (knownSuffix) return knownSuffix[1].toUpperCase();
 
@@ -114,11 +141,6 @@ function extractSplitSuffix(ownRef: string, baseRef: string): string | null {
   if (normalizedBase && trimmed.toUpperCase().startsWith(normalizedBase.toUpperCase())) {
     const rest = trimmed.slice(normalizedBase.length).replace(/^[-_]+/, "");
     if (rest && !/^\d{4}-\d{2}/.test(rest)) return rest.toUpperCase();
-  }
-
-  const lastSegment = trimmed.split("-").at(-1)?.trim();
-  if (lastSegment && /^[A-Z0-9]{2,12}$/i.test(lastSegment)) {
-    return lastSegment.toUpperCase();
   }
 
   return null;
@@ -150,8 +172,14 @@ function buildSplitDocRef(
       : `ABR-${bookingDate.slice(0, 7)}`;
   }
 
+  const uCode = unitCode(split.unit || "WE 14 Gesamt");
   const suffix = extractSplitSuffix(ownRef, baseRef);
-  return suffix ? `${baseRef}-${suffix}` : `${baseRef}-${index + 1}`;
+  if (suffix) {
+    return suffix.startsWith(`${uCode}-`) || suffix === uCode
+      ? `${baseRef}-${suffix}`
+      : `${baseRef}-${uCode}-${suffix}`;
+  }
+  return `${baseRef}-${uCode}-${index + 1}`;
 }
 
 function mergeSplitNote(baseNote: string, userNote: string, marker: string): string {
@@ -176,6 +204,7 @@ export function JournalEntryForm() {
   const [allocatable, setAllocatable] = useState(false);
   const [status, setStatus] = useState<"Bezahlt" | "Offen">("Bezahlt");
   const [note, setNote] = useState("");
+  const [parseMode, setParseMode] = useState<"units" | "summary">("units");
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [parsing, setParsing] = useState(false);
   const [parseNotice, setParseNotice] = useState<string | null>(null);
@@ -196,7 +225,11 @@ export function JournalEntryForm() {
     );
   }
 
-  async function runReceiptParse(file: File, overwriteExisting = false) {
+  async function runReceiptParse(
+    file: File,
+    overwriteExisting = false,
+    modeOverride: "units" | "summary" = parseMode
+  ) {
     setError(null);
     setParseNotice(null);
     setParsing(true);
@@ -204,6 +237,7 @@ export function JournalEntryForm() {
     try {
       const fd = new FormData();
       fd.append("file", file);
+      fd.append("mode", modeOverride);
 
       const res = await fetch("/api/immo/receipts/parse", {
         method: "POST",
@@ -233,6 +267,8 @@ export function JournalEntryForm() {
 
       const draft = (body?.draft ?? null) as ParseDraft | null;
       const visionConfigured = Boolean(body?.visionConfigured);
+      const visionError =
+        typeof body?.visionError === "string" ? body.visionError : null;
       const extractedTextLength =
         typeof body?.extractedTextLength === "number"
           ? body.extractedTextLength
@@ -247,9 +283,11 @@ export function JournalEntryForm() {
 
       if (!draft && parsedSplits.length === 0) {
         setParseNotice(
-          visionConfigured
-            ? "Keine verwertbaren Felder erkannt – bitte manuell prüfen."
-            : "Kein PDF-Text gefunden und Vision-Fallback ist nicht konfiguriert."
+          visionError
+            ? `Keine Positionen erkannt (${visionError}) – bitte manuell prüfen.`
+            : visionConfigured
+              ? "Keine verwertbaren Felder erkannt – bitte manuell prüfen."
+              : "Kein PDF-Text gefunden und Vision-Fallback ist nicht konfiguriert."
         );
         return;
       }
@@ -302,8 +340,15 @@ export function JournalEntryForm() {
         parsedSplits.length > 0
           ? ` · ${parsedSplits.length} Split-Positionen erkannt`
           : "";
+      const errSuffix = visionError ? ` · Hinweis: ${visionError}` : "";
       setParseNotice(
-        `Vorschlag aus ${sourceLabel} übernommen${confLabel}${splitInfo} – bitte vor dem Speichern prüfen.`
+        `Vorschlag aus ${sourceLabel} übernommen${confLabel}${splitInfo}${errSuffix} – bitte vor dem Speichern prüfen.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Beleg-Analyse fehlgeschlagen: ${err.message}`
+          : "Beleg-Analyse fehlgeschlagen."
       );
     } finally {
       setParsing(false);
@@ -336,7 +381,7 @@ export function JournalEntryForm() {
     }
 
     setReceiptFile(file);
-    void runReceiptParse(file, false);
+    void runReceiptParse(file, false, parseMode);
   }
 
   async function uploadReceiptToEntry(entryId: string, file: File) {
@@ -414,14 +459,20 @@ export function JournalEntryForm() {
         if (createdId) createdIds.push(String(createdId));
       }
 
-      if (receiptFile && createdIds[0]) {
-        try {
-          await uploadReceiptToEntry(createdIds[0], receiptFile);
-        } catch (uploadErr) {
+      if (receiptFile && createdIds.length > 0) {
+        const results = await Promise.allSettled(
+          createdIds.map((entryId) => uploadReceiptToEntry(entryId, receiptFile))
+        );
+        const failures = results.filter(
+          (r): r is PromiseRejectedResult => r.status === "rejected"
+        );
+        if (failures.length > 0) {
+          const firstMessage =
+            failures[0].reason instanceof Error
+              ? failures[0].reason.message
+              : "Unbekannter Fehler";
           setError(
-            `Buchungen gespeichert, Beleg-Upload fehlgeschlagen: ${
-              uploadErr instanceof Error ? uploadErr.message : "Unbekannter Fehler"
-            }`
+            `Buchungen gespeichert, Beleg-Upload bei ${failures.length} von ${createdIds.length} Position(en) fehlgeschlagen: ${firstMessage}`
           );
           router.refresh();
           return;
@@ -614,10 +665,36 @@ export function JournalEntryForm() {
         </select>
       </label>
 
-      <label className="space-y-1.5 text-sm md:col-span-2">
-        <span className="font-medium text-slate-300">
-          Beleg / PDF (Auto-Ausfüllen via Text & Vision, max. 10 MB)
-        </span>
+      <div className="space-y-1.5 text-sm md:col-span-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium text-slate-300">
+            Beleg / PDF (Auto-Ausfüllen via Text & Vision, max. 10 MB)
+          </span>
+          <div className="inline-flex rounded-xl border border-[#242E42] bg-[#0B0F17] p-0.5 text-xs">
+            {(
+              [
+                ["units", "Einzeln nach Einheiten"],
+                ["summary", "Kompakt"],
+              ] as const
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => {
+                  setParseMode(m);
+                  if (receiptFile) void runReceiptParse(receiptFile, true, m);
+                }}
+                className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                  parseMode === m
+                    ? "bg-amber-400 text-[#111622]"
+                    : "text-slate-400 hover:text-slate-100"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-[#2F3A52] bg-[#0B0F17] px-4 py-3">
           <input
             type="file"
@@ -631,7 +708,7 @@ export function JournalEntryForm() {
               <button
                 type="button"
                 disabled={parsing}
-                onClick={() => void runReceiptParse(receiptFile, true)}
+                onClick={() => void runReceiptParse(receiptFile, true, parseMode)}
                 className="rounded-lg border border-amber-400/50 bg-amber-400/15 px-2.5 py-1 font-semibold text-amber-300 hover:bg-amber-400/25 disabled:opacity-50"
               >
                 {parsing ? "Analysiert…" : "Neu auslesen"}
@@ -651,7 +728,7 @@ export function JournalEntryForm() {
             </div>
           )}
         </div>
-      </label>
+      </div>
 
       {parseNotice && (
         <p className="md:col-span-2 rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-2.5 text-xs font-medium text-amber-200">
@@ -667,7 +744,7 @@ export function JournalEntryForm() {
                 Erkannte Abrechnungs-Positionen ({splits.length})
               </h3>
               <p className="text-xs text-slate-400">
-                Einzelbuchungen für Einnahmen, Ausgaben und optionalen Puffer auswählen.
+                Einheit, Kategorie und Umlage pro Position prüfen und als Einzelbuchungen speichern.
               </p>
             </div>
             <button
@@ -727,6 +804,17 @@ export function JournalEntryForm() {
                   </label>
 
                   <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
+                    <select
+                      value={s.unit}
+                      onChange={(e) => updateSplit(idx, { unit: e.target.value })}
+                      className="rounded-lg border border-[#242E42] bg-[#0B0F17] px-2 py-1 text-slate-200"
+                    >
+                      {UNITS.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
                     <select
                       value={s.category}
                       onChange={(e) => updateSplit(idx, { category: e.target.value })}
