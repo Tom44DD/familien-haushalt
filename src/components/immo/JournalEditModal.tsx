@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 const CATEGORIES = [
   "Kaltmiete / WG",
@@ -45,66 +45,45 @@ function parseMoneyInput(raw: string): number {
   return Number(cleaned);
 }
 
-export function JournalEditModal({
+function JournalEditModalForm({
   entry,
   onClose,
   onSaved,
   onDeleted,
 }: {
-  entry: EditableJournalEntry | null;
+  entry: EditableJournalEntry;
   onClose: () => void;
   onSaved: (updated: EditableJournalEntry) => void;
   onDeleted: (id: string) => void;
 }) {
   const initialType: "Einnahme" | "Ausgabe" =
-    entry?.entry_type ??
-    (Number(entry?.income_eur ?? 0) > 0 ? "Einnahme" : "Ausgabe");
+    entry.entry_type ?? (Number(entry.income_eur) > 0 ? "Einnahme" : "Ausgabe");
   const initialAmount =
     initialType === "Einnahme"
-      ? Number(entry?.income_eur ?? 0)
-      : Number(entry?.expense_eur ?? 0);
+      ? Number(entry.income_eur)
+      : Number(entry.expense_eur);
 
   const [entryType, setEntryType] = useState<"Einnahme" | "Ausgabe">(initialType);
-  const [bookingDate, setBookingDate] = useState(entry?.booking_date ?? "");
-  const [docRef, setDocRef] = useState(entry?.doc_ref ?? "");
-  const [category, setCategory] = useState(entry?.category ?? CATEGORIES[0]);
-  const [unit, setUnit] = useState(entry?.unit ?? UNITS[0]);
+  const [bookingDate, setBookingDate] = useState(entry.booking_date.slice(0, 10));
+  const [docRef, setDocRef] = useState(entry.doc_ref);
+  const [category, setCategory] = useState(
+    CATEGORIES.includes(entry.category) ? entry.category : "Sonstiges"
+  );
+  const [unit, setUnit] = useState(
+    UNITS.includes(entry.unit) ? entry.unit : UNITS[0]
+  );
   const [amount, setAmount] = useState(
     initialAmount > 0 ? initialAmount.toFixed(2).replace(".", ",") : ""
   );
-  const [allocatable, setAllocatable] = useState(Boolean(entry?.allocatable));
-  const [status, setStatus] = useState<"Bezahlt" | "Offen">(entry?.status ?? "Bezahlt");
-  const [note, setNote] = useState(entry?.note ?? "");
+  const [allocatable, setAllocatable] = useState(Boolean(entry.allocatable));
+  const [status, setStatus] = useState<"Bezahlt" | "Offen">(entry.status);
+  const [note, setNote] = useState(entry.note ?? "");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!entry) return;
-    const nextType: "Einnahme" | "Ausgabe" =
-      entry.entry_type ?? (Number(entry.income_eur) > 0 ? "Einnahme" : "Ausgabe");
-    const nextAmount =
-      nextType === "Einnahme"
-        ? Number(entry.income_eur)
-        : Number(entry.expense_eur);
-
-    setEntryType(nextType);
-    setBookingDate(entry.booking_date.slice(0, 10));
-    setDocRef(entry.doc_ref);
-    setCategory(CATEGORIES.includes(entry.category) ? entry.category : "Sonstiges");
-    setUnit(UNITS.includes(entry.unit) ? entry.unit : UNITS[0]);
-    setAmount(nextAmount > 0 ? nextAmount.toFixed(2).replace(".", ",") : "");
-    setAllocatable(Boolean(entry.allocatable));
-    setStatus(entry.status);
-    setNote(entry.note ?? "");
-    setError(null);
-  }, [entry]);
-
-  if (!entry) return null;
-
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!entry) return;
     setError(null);
 
     const numericAmount = parseMoneyInput(amount);
@@ -145,8 +124,12 @@ export function JournalEditModal({
         ...entry,
         ...body,
         booking_date: String(body.booking_date ?? bookingDate).slice(0, 10),
-        income_eur: Number(body.income_eur ?? (entryType === "Einnahme" ? numericAmount : 0)),
-        expense_eur: Number(body.expense_eur ?? (entryType === "Ausgabe" ? numericAmount : 0)),
+        income_eur: Number(
+          body.income_eur ?? (entryType === "Einnahme" ? numericAmount : 0)
+        ),
+        expense_eur: Number(
+          body.expense_eur ?? (entryType === "Ausgabe" ? numericAmount : 0)
+        ),
       });
       onClose();
     } finally {
@@ -155,7 +138,6 @@ export function JournalEditModal({
   }
 
   async function handleDelete() {
-    if (!entry) return;
     setError(null);
     setDeleting(true);
     try {
@@ -185,7 +167,9 @@ export function JournalEditModal({
           <div>
             <h2 className="text-lg font-semibold">Position bearbeiten</h2>
             <p className="text-xs text-slate-400">
-              Änderungen werden direkt in <code className="text-slate-200">immo.journal_entries</code> gespeichert.
+              Änderungen werden direkt in{" "}
+              <code className="text-slate-200">immo.journal_entries</code>{" "}
+              gespeichert.
             </p>
           </div>
           <button
@@ -198,7 +182,7 @@ export function JournalEditModal({
         </div>
 
         <form onSubmit={handleSave} className="grid gap-4 md:grid-cols-2">
-          <div className="md:col-span-2 inline-flex w-fit rounded-2xl border border-[#242E42] bg-[#0B0F17] p-1">
+          <div className="inline-flex w-fit rounded-2xl border border-[#242E42] bg-[#0B0F17] p-1 md:col-span-2">
             {(["Einnahme", "Ausgabe"] as const).map((type) => (
               <button
                 key={type}
@@ -229,7 +213,9 @@ export function JournalEditModal({
           </label>
 
           <label className="space-y-1 text-xs">
-            <span className="font-medium text-slate-300">Belegnummer / Referenz</span>
+            <span className="font-medium text-slate-300">
+              Belegnummer / Referenz
+            </span>
             <input
               type="text"
               required
@@ -350,5 +336,29 @@ export function JournalEditModal({
         </form>
       </div>
     </div>
+  );
+}
+
+export function JournalEditModal({
+  entry,
+  onClose,
+  onSaved,
+  onDeleted,
+}: {
+  entry: EditableJournalEntry | null;
+  onClose: () => void;
+  onSaved: (updated: EditableJournalEntry) => void;
+  onDeleted: (id: string) => void;
+}) {
+  if (!entry) return null;
+
+  return (
+    <JournalEditModalForm
+      key={`${entry.id}-${entry.booking_date}-${entry.income_eur}-${entry.expense_eur}-${entry.status}`}
+      entry={entry}
+      onClose={onClose}
+      onSaved={onSaved}
+      onDeleted={onDeleted}
+    />
   );
 }

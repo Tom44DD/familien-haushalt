@@ -1,0 +1,199 @@
+// src/lib/immoEconomics.ts
+
+export interface PropertyEconomicsInput {
+  purchasePriceEur: number;
+  brokerEur?: number;
+  notaryEur?: number;
+  landRegistryEur?: number;
+  transferTaxEur?: number;
+  initialRenovationEur?: number;
+  equityInvestedEur: number;
+  buildingSharePct: number;
+  afaRatePct: number;
+  estimatedValueEur?: number | null;
+  operatingIncomeEur: number;
+  operatingExpenseEur: number;
+  journalCapexEur?: number;
+  activeMonthlyPaymentEur: number;
+  remainingDebtEur: number;
+}
+
+export interface LoanSimulationInput {
+  principalEur: number;
+  interestRatePct: number;
+  monthlyPaymentEur: number;
+  months: number;
+  annualAppreciationPct?: number;
+  initialPropertyValueEur?: number;
+  monthlyOperatingNetEur?: number;
+  cumulativeOperatingCashflowEur?: number;
+  equityInvestedEur?: number;
+}
+
+export interface LoanMonthPoint {
+  monthIndex: number;
+  interestEur: number;
+  principalRepaidEur: number;
+  remainingDebtEur: number;
+  estimatedValueEur: number | null;
+  netWorthEur: number | null;
+  cumulativeCashflowEur: number | null;
+}
+
+export interface PropertyEconomicsSummary {
+  totalAcquisitionCostEur: number;
+  incidentalPurchaseCostEur: number;
+  annualAfaEstimateEur: number;
+  monthlyAfaEstimateEur: number;
+  operatingNetEur: number;
+  monthlyCashflowAfterDebtEur: number;
+  annualCashflowAfterDebtEur: number;
+  cashOnCashPct: number | null;
+  netEquityValueEur: number | null;
+  loanToValuePct: number | null;
+  totalCashInvestedWithCapexEur: number;
+  cashBreakEvenMonths: number | null;
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function nonNeg(value: number | null | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.max(0, value);
+}
+
+export function calculatePropertyEconomics(
+  input: PropertyEconomicsInput
+): PropertyEconomicsSummary {
+  const purchasePrice = nonNeg(input.purchasePriceEur);
+  const broker = nonNeg(input.brokerEur);
+  const notary = nonNeg(input.notaryEur);
+  const landRegistry = nonNeg(input.landRegistryEur);
+  const transferTax = nonNeg(input.transferTaxEur);
+  const initialRenovation = nonNeg(input.initialRenovationEur);
+  const journalCapex = nonNeg(input.journalCapexEur);
+
+  const incidentalPurchaseCostEur = round2(
+    broker + notary + landRegistry + transferTax + initialRenovation
+  );
+  const totalAcquisitionCostEur = round2(
+    purchasePrice + incidentalPurchaseCostEur
+  );
+
+  const buildingShare = Math.min(100, Math.max(0, input.buildingSharePct)) / 100;
+  const afaRate = Math.min(100, Math.max(0, input.afaRatePct)) / 100;
+  const annualAfaEstimateEur = round2(purchasePrice * buildingShare * afaRate);
+  const monthlyAfaEstimateEur = round2(annualAfaEstimateEur / 12);
+
+  const operatingNetEur = round2(
+    (input.operatingIncomeEur || 0) - (input.operatingExpenseEur || 0)
+  );
+  const monthlyRate = nonNeg(input.activeMonthlyPaymentEur);
+  const monthlyCashflowAfterDebtEur = round2(operatingNetEur - monthlyRate);
+  const annualCashflowAfterDebtEur = round2(monthlyCashflowAfterDebtEur * 12);
+
+  const equity = nonNeg(input.equityInvestedEur);
+  const cashOnCashPct =
+    equity > 0 ? round2((annualCashflowAfterDebtEur / equity) * 100) : null;
+
+  const debt = nonNeg(input.remainingDebtEur);
+  const hasEstimatedValue =
+    typeof input.estimatedValueEur === "number" &&
+    Number.isFinite(input.estimatedValueEur);
+  const estimatedValue = hasEstimatedValue ? input.estimatedValueEur! : null;
+
+  const netEquityValueEur =
+    estimatedValue !== null ? round2(estimatedValue - debt) : null;
+  const loanToValuePct =
+    estimatedValue !== null && estimatedValue > 0
+      ? round2((debt / estimatedValue) * 100)
+      : null;
+
+  const totalCashInvestedWithCapexEur = round2(equity + journalCapex);
+
+  let cashBreakEvenMonths: number | null = null;
+  if (totalCashInvestedWithCapexEur <= 0) {
+    cashBreakEvenMonths = 0;
+  } else if (monthlyCashflowAfterDebtEur > 0) {
+    cashBreakEvenMonths = Math.ceil(
+      totalCashInvestedWithCapexEur / monthlyCashflowAfterDebtEur
+    );
+  }
+
+  return {
+    totalAcquisitionCostEur,
+    incidentalPurchaseCostEur,
+    annualAfaEstimateEur,
+    monthlyAfaEstimateEur,
+    operatingNetEur,
+    monthlyCashflowAfterDebtEur,
+    annualCashflowAfterDebtEur,
+    cashOnCashPct,
+    netEquityValueEur,
+    loanToValuePct,
+    totalCashInvestedWithCapexEur,
+    cashBreakEvenMonths,
+  };
+}
+
+export function simulateLoanAndWealthTrajectory(
+  input: LoanSimulationInput
+): LoanMonthPoint[] {
+  const months = Math.max(1, Math.min(600, Math.floor(input.months)));
+  const annualRate = nonNeg(input.interestRatePct) / 100;
+  const monthlyRate = annualRate / 12;
+  const payment = nonNeg(input.monthlyPaymentEur);
+
+  let debt = nonNeg(input.principalEur);
+  const hasValue =
+    typeof input.initialPropertyValueEur === "number" &&
+    Number.isFinite(input.initialPropertyValueEur);
+  let value = hasValue ? Math.max(0, input.initialPropertyValueEur!) : null;
+  const annualAppreciation = (input.annualAppreciationPct ?? 0) / 100;
+  const monthlyAppreciation = Math.pow(1 + annualAppreciation, 1 / 12) - 1;
+
+  const hasCashflow =
+    typeof input.monthlyOperatingNetEur === "number" &&
+    Number.isFinite(input.monthlyOperatingNetEur);
+  let cumCashflow =
+    typeof input.cumulativeOperatingCashflowEur === "number" &&
+    Number.isFinite(input.cumulativeOperatingCashflowEur)
+      ? input.cumulativeOperatingCashflowEur
+      : hasCashflow
+        ? -nonNeg(input.equityInvestedEur)
+        : null;
+
+  const points: LoanMonthPoint[] = [];
+
+  for (let m = 1; m <= months; m++) {
+    const interestEur = round2(debt * monthlyRate);
+    const rawPrincipal = Math.max(0, payment - interestEur);
+    const principalRepaidEur = round2(Math.min(debt, rawPrincipal));
+    const actualPayment = round2(interestEur + principalRepaidEur);
+    debt = round2(Math.max(0, debt - principalRepaidEur));
+
+    if (value !== null) {
+      value = round2(value * (1 + monthlyAppreciation));
+    }
+
+    if (cumCashflow !== null && hasCashflow) {
+      cumCashflow = round2(
+        cumCashflow + (input.monthlyOperatingNetEur! - actualPayment)
+      );
+    }
+
+    points.push({
+      monthIndex: m,
+      interestEur,
+      principalRepaidEur,
+      remainingDebtEur: debt,
+      estimatedValueEur: value,
+      netWorthEur: value !== null ? round2(value - debt) : null,
+      cumulativeCashflowEur: cumCashflow,
+    });
+  }
+
+  return points;
+}

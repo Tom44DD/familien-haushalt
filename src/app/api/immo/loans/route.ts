@@ -1,3 +1,4 @@
+// src/app/api/immo/loans/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
@@ -6,22 +7,39 @@ import { getSupabaseServer } from "@/lib/supabase";
 export const dynamic = "force-dynamic";
 
 const MonthSchema = z.string().regex(/^\d{4}-\d{2}$/);
+const UuidSchema = z.string().uuid();
+const DateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 const CreateSchema = z.object({
+  propertyId: UuidSchema.nullable().optional(),
   label: z.string().trim().min(1).max(120),
   monthlyPaymentEur: z.number().finite().positive().max(1_000_000),
+  principalEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
+  remainingDebtEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
+  interestRatePct: z.number().finite().min(0).max(100).nullable().optional(),
+  initialRepaymentPct: z.number().finite().min(0).max(100).nullable().optional(),
+  fixedUntil: DateSchema.nullable().optional(),
   startMonth: MonthSchema,
   endMonth: MonthSchema.nullable().optional(),
   isActive: z.boolean().optional().default(true),
 });
 
 const PatchSchema = z.object({
-  id: z.string().uuid(),
+  id: UuidSchema,
+  propertyId: UuidSchema.nullable().optional(),
   isActive: z.boolean().optional(),
   monthlyPaymentEur: z.number().finite().positive().max(1_000_000).optional(),
+  principalEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
+  remainingDebtEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
+  interestRatePct: z.number().finite().min(0).max(100).nullable().optional(),
+  initialRepaymentPct: z.number().finite().min(0).max(100).nullable().optional(),
+  fixedUntil: DateSchema.nullable().optional(),
   endMonth: MonthSchema.nullable().optional(),
   label: z.string().trim().min(1).max(120).optional(),
 });
+
+const LOAN_SELECT =
+  "id, property_id, label, monthly_payment_eur, principal_eur, remaining_debt_eur, interest_rate_pct, initial_repayment_pct, fixed_until, start_month, end_month, is_active";
 
 export async function GET() {
   const session = await getVerifiedImmoSession();
@@ -33,7 +51,7 @@ export async function GET() {
   const { data, error } = await supabase
     .schema("immo")
     .from("loan_schedules")
-    .select("id, label, monthly_payment_eur, start_month, end_month, is_active")
+    .select(LOAN_SELECT)
     .eq("owner_user_id", session.userId)
     .order("start_month", { ascending: false });
 
@@ -56,8 +74,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Ungültige Darlehensdaten" }, { status: 400 });
   }
 
-  const { label, monthlyPaymentEur, startMonth, endMonth, isActive } = parsed.data;
-  if (endMonth && endMonth < startMonth) {
+  const d = parsed.data;
+  if (d.endMonth && d.endMonth < d.startMonth) {
     return NextResponse.json(
       { error: "Endmonat darf nicht vor dem Startmonat liegen" },
       { status: 400 }
@@ -70,13 +88,19 @@ export async function POST(req: NextRequest) {
     .from("loan_schedules")
     .insert({
       owner_user_id: session.userId,
-      label,
-      monthly_payment_eur: monthlyPaymentEur,
-      start_month: startMonth,
-      end_month: endMonth ?? null,
-      is_active: isActive,
+      property_id: d.propertyId ?? null,
+      label: d.label,
+      monthly_payment_eur: d.monthlyPaymentEur,
+      principal_eur: d.principalEur ?? null,
+      remaining_debt_eur: d.remainingDebtEur ?? d.principalEur ?? null,
+      interest_rate_pct: d.interestRatePct ?? null,
+      initial_repayment_pct: d.initialRepaymentPct ?? null,
+      fixed_until: d.fixedUntil ?? null,
+      start_month: d.startMonth,
+      end_month: d.endMonth ?? null,
+      is_active: d.isActive,
     })
-    .select("id, label, monthly_payment_eur, start_month, end_month, is_active")
+    .select(LOAN_SELECT)
     .single();
 
   if (error) {
@@ -98,21 +122,35 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Ungültige Update-Daten" }, { status: 400 });
   }
 
-  const { id, isActive, monthlyPaymentEur, endMonth, label } = parsed.data;
+  const d = parsed.data;
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-  if (typeof isActive === "boolean") patch.is_active = isActive;
-  if (typeof monthlyPaymentEur === "number") patch.monthly_payment_eur = monthlyPaymentEur;
-  if (endMonth !== undefined) patch.end_month = endMonth;
-  if (typeof label === "string") patch.label = label;
+  if (d.propertyId !== undefined) patch.property_id = d.propertyId;
+  if (typeof d.isActive === "boolean") patch.is_active = d.isActive;
+  if (typeof d.monthlyPaymentEur === "number") {
+    patch.monthly_payment_eur = d.monthlyPaymentEur;
+  }
+  if (d.principalEur !== undefined) patch.principal_eur = d.principalEur;
+  if (d.remainingDebtEur !== undefined) {
+    patch.remaining_debt_eur = d.remainingDebtEur;
+  }
+  if (d.interestRatePct !== undefined) {
+    patch.interest_rate_pct = d.interestRatePct;
+  }
+  if (d.initialRepaymentPct !== undefined) {
+    patch.initial_repayment_pct = d.initialRepaymentPct;
+  }
+  if (d.fixedUntil !== undefined) patch.fixed_until = d.fixedUntil;
+  if (d.endMonth !== undefined) patch.end_month = d.endMonth;
+  if (typeof d.label === "string") patch.label = d.label;
 
   const supabase = getSupabaseServer();
   const { data, error } = await supabase
     .schema("immo")
     .from("loan_schedules")
     .update(patch)
-    .eq("id", id)
+    .eq("id", d.id)
     .eq("owner_user_id", session.userId)
-    .select("id, label, monthly_payment_eur, start_month, end_month, is_active")
+    .select(LOAN_SELECT)
     .maybeSingle();
 
   if (error) {
@@ -132,7 +170,7 @@ export async function DELETE(req: NextRequest) {
   }
 
   const id = new URL(req.url).searchParams.get("id");
-  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) {
+  if (!id || !UuidSchema.safeParse(id).success) {
     return NextResponse.json({ error: "Ungültige ID" }, { status: 400 });
   }
 

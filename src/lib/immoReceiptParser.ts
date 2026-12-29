@@ -352,8 +352,8 @@ export function extractLivingConceptsSplits(
   const auskehrungRent = auskehrungNums[0] ?? null;
   const auskehrungNk = auskehrungNums.length >= 3 ? auskehrungNums[1] : null;
 
-  let kaltmiete = auskehrungRent ?? (sumNums.length >= 2 ? sumNums[0] : null);
-  let nk = auskehrungNk ?? (sumNums.length >= 2 ? sumNums[1] : null);
+  const kaltmiete = auskehrungRent ?? (sumNums.length >= 2 ? sumNums[0] : null);
+  const nk = auskehrungNk ?? (sumNums.length >= 2 ? sumNums[1] : null);
 
   let keller: number | null = null;
   if (

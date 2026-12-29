@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { href: "/immobilien/buchungen", label: "Einnahmen & Ausgaben" },
   { href: "/immobilien/neu", label: "Neue Buchung" },
   { href: "/immobilien/auswertung", label: "Auswertung" },
+  { href: "/immobilien/wirtschaftlichkeit", label: "Wirtschaftlichkeit" },
 ];
 
 export function ImmoNav({ userEmail }: { userEmail?: string }) {

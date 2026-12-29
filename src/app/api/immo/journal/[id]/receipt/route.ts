@@ -74,8 +74,8 @@ export async function POST(
     return NextResponse.json({ error: "Invalid entry id" }, { status: 400 });
   }
 
-  const formData = await req.formData();
-  const file = formData.get("file");
+  const formData = await req.formData().catch(() => null);
+  const file = formData?.get("file");
 
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "Datei fehlt" }, { status: 400 });
@@ -144,10 +144,18 @@ export async function POST(
     return NextResponse.json({ error: updateError.message }, { status: 500 });
   }
 
-  if (existing.receipt_path) {
-    await supabase.storage
+  const oldPath = existing.receipt_path;
+  if (oldPath && oldPath !== storagePath) {
+    const { error: removeOldError } = await supabase.storage
       .from(IMMO_RECEIPT_BUCKET)
-      .remove([existing.receipt_path]);
+      .remove([oldPath]);
+
+    if (removeOldError) {
+      console.warn(
+        "[POST /api/immo/journal/[id]/receipt] old receipt cleanup failed:",
+        removeOldError.message
+      );
+    }
   }
 
   return NextResponse.json({ receipt: updated }, { status: 201 });
