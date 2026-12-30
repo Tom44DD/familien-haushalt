@@ -82,6 +82,12 @@ function isNonOperatingEntry(row: DbRow): boolean {
 function getLoanMonthlyRateEur(schedule: unknown): number {
   if (!schedule || typeof schedule !== "object") return 0;
   const rec = schedule as Record<string, unknown>;
+  if (
+    typeof rec.monthlyPaymentCents === "number" &&
+    Number.isFinite(rec.monthlyPaymentCents)
+  ) {
+    return rec.monthlyPaymentCents / 100;
+  }
   const raw =
     rec.monthlyPaymentEur ??
     rec.monthly_payment_eur ??
@@ -145,14 +151,22 @@ export default async function AuswertungPage() {
     0
   );
 
-  const monthsCount = Math.max(
-    1,
-    new Set(operatingRows.map((r) => r.booking_date?.slice(0, 7)).filter(Boolean))
-      .size
-  );
+  const operatingMonths = [
+    ...new Set(operatingRows.map((r) => r.booking_date?.slice(0, 7)).filter(Boolean)),
+  ].sort();
+  const monthsCount = Math.max(1, operatingMonths.length);
+  const latestMonth = operatingMonths[operatingMonths.length - 1];
+
   const currentMonthlyIncomeEur = operatingIncomeSum / monthsCount;
   const monthlyOperatingExpenseEur = operatingExpenseSum / monthsCount;
+  const annualizedOperatingExpenseEur = operatingExpenseSum / Math.max(12, monthsCount);
   const monthlyReserveBufferEur = bufferExpenseEur / monthsCount;
+
+  const lastMonthIncomeEur = latestMonth
+    ? operatingRows
+        .filter((r) => r.booking_date?.startsWith(latestMonth))
+        .reduce((sum, r) => sum + toNum(r.income_eur), 0)
+    : undefined;
 
   const byCategory = new Map<
     string,
@@ -259,6 +273,9 @@ export default async function AuswertungPage() {
         monthlyLoanRateEur={activeLoanRateEur}
         monthlyOperatingExpenseEur={monthlyOperatingExpenseEur}
         monthlyReserveBufferEur={monthlyReserveBufferEur}
+        annualizedOperatingExpenseEur={annualizedOperatingExpenseEur}
+        lastMonthIncomeEur={lastMonthIncomeEur}
+        basisMonths={monthsCount}
       />
 
       <AuswertungExportBar
