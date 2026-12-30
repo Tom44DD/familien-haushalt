@@ -102,17 +102,30 @@ function isTaskStreakPausedNow(
   return isPauseActive(streak.paused, streak.pausedUntil, todayKey);
 }
 
-const VAPID_PUBLIC = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
-const VAPID_PRIVATE =
-  process.env.VAPID_PRIVATE_KEY ?? process.env.NEXT_PUBLIC_VAPID_PRIVATE_KEY ?? "";
-const VAPID_SUBJECT = normalizeVapidSubject(
-  process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
-);
-const NOTIFY_SECRET =
-  process.env.PUSH_NOTIFY_SECRET ?? process.env.CRON_SECRET ?? "";
+let vapidConfiguredKey = "";
 
-if (VAPID_PUBLIC && VAPID_PRIVATE) {
-  setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
+function ensureVapidConfigured(): { ok: boolean; error?: string } {
+  const publicKey = (process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "").trim();
+  const privateKey = (
+    process.env.VAPID_PRIVATE_KEY ??
+    process.env.NEXT_PUBLIC_VAPID_PRIVATE_KEY ??
+    ""
+  ).trim();
+  const subject = normalizeVapidSubject(
+    process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
+  );
+
+  if (!publicKey || !privateKey) {
+    return { ok: false, error: "VAPID not configured" };
+  }
+
+  const fingerprint = `${subject}|${publicKey}|${privateKey.slice(0, 8)}`;
+  if (vapidConfiguredKey !== fingerprint) {
+    setVapidDetails(subject, publicKey, privateKey);
+    vapidConfiguredKey = fingerprint;
+  }
+
+  return { ok: true };
 }
 
 function extractBearerToken(req: Request): string | null {
@@ -126,10 +139,15 @@ async function isAuthorized(
   req: Request,
   supabase: SupabaseClient
 ): Promise<{ ok: boolean; viaSecret: boolean }> {
+  const notifySecret = (
+    process.env.PUSH_NOTIFY_SECRET ??
+    process.env.CRON_SECRET ??
+    ""
+  ).trim();
   const token = extractBearerToken(req);
-  const headerSecret = req.headers.get("x-push-secret");
+  const headerSecret = req.headers.get("x-push-secret")?.trim();
 
-  if (NOTIFY_SECRET && (token === NOTIFY_SECRET || headerSecret === NOTIFY_SECRET)) {
+  if (notifySecret && (token === notifySecret || headerSecret === notifySecret)) {
     return { ok: true, viaSecret: true };
   }
 
@@ -178,15 +196,13 @@ async function verifyDailyTasksCompleted(
 }
 
 export async function POST(req: Request) {
-  if (!VAPID_PUBLIC || !VAPID_PRIVATE) {
-    return NextResponse.json(
-      { error: "VAPID not configured" },
-      { status: 500 }
-    );
+  const vapid = ensureVapidConfigured();
+  if (!vapid.ok) {
+    return NextResponse.json({ error: vapid.error }, { status: 500 });
   }
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
+  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
   if (!supabaseUrl || !serviceKey) {
     return NextResponse.json(
       { error: "Supabase service key missing" },
@@ -243,9 +259,9 @@ export async function POST(req: Request) {
       url: "/",
     };
   } else if (body.event === "daily_completed") {
-    const memberId = body.memberId ?? "mia";
-    const childName = body.childName ?? "Mia";
-    const dateKey = body.dateKey ?? getBerlinTodayKey();
+    const memberId = (body.memberId ?? "mia").trim();
+    const childName = (body.childName ?? "Mia").trim();
+    const dateKey = (body.dateKey ?? getBerlinTodayKey()).trim();
 
     let completedCount = Math.max(1, Number(body.completedCount) || 1);
     if (!auth.viaSecret) {
@@ -399,6 +415,7 @@ export async function POST(req: Request) {
 
   return NextResponse.json({
     ok: true,
+    householdId,
     subscriptionsFound: (subs ?? []).length,
     sent,
     cleaned: staleIds.length,

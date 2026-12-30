@@ -11,23 +11,35 @@ function normalizeVapidSubject(raw: string): string {
   return `mailto:${trimmed}`;
 }
 
-const VAPID_PUBLIC = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
-const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
-const VAPID_SUBJECT = normalizeVapidSubject(
-  process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
-);
-const CRON_SECRET = process.env.CRON_SECRET ?? "";
+let vapidFingerprint = "";
 
-if (VAPID_PUBLIC && VAPID_PRIVATE) {
-  setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
+function ensureVapidConfigured(): { ok: boolean; error?: string } {
+  const publicKey = (process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "").trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY ?? "").trim();
+  const subject = normalizeVapidSubject(
+    process.env.VAPID_SUBJECT ?? "mailto:admin@example.com"
+  );
+
+  if (!publicKey || !privateKey) {
+    return { ok: false, error: "VAPID not configured" };
+  }
+
+  const nextFingerprint = `${subject}|${publicKey}|${privateKey.slice(0, 8)}`;
+  if (vapidFingerprint !== nextFingerprint) {
+    setVapidDetails(subject, publicKey, privateKey);
+    vapidFingerprint = nextFingerprint;
+  }
+
+  return { ok: true };
 }
 
 function isAuthorized(req: Request): boolean {
-  if (!CRON_SECRET) return false;
-  const authHeader = req.headers.get("authorization");
-  const headerSecret = req.headers.get("x-cron-secret");
+  const cronSecret = (process.env.CRON_SECRET ?? "").trim();
+  if (!cronSecret) return false;
+  const authHeader = req.headers.get("authorization")?.trim();
+  const headerSecret = req.headers.get("x-cron-secret")?.trim();
   return (
-    authHeader === `Bearer ${CRON_SECRET}` || headerSecret === CRON_SECRET
+    authHeader === `Bearer ${cronSecret}` || headerSecret === cronSecret
   );
 }
 
@@ -70,12 +82,19 @@ function countFromStatusLists(
 }
 
 async function getPendingCounts(
-  supabase: SupabaseClient
+  supabase: SupabaseClient,
+  householdId: string
 ): Promise<PendingCounts> {
   const [choreRes, householdTasksRes, redemptionsRes] = await Promise.all([
-    supabase.from("chore_tasks").select("status"),
-    supabase.from("household_tasks").select("status"),
-    supabase.from("reward_redemptions").select("status"),
+    supabase.from("chore_tasks").select("status").eq("household_id", householdId),
+    supabase
+      .from("household_tasks")
+      .select("status")
+      .eq("household_id", householdId),
+    supabase
+      .from("reward_redemptions")
+      .select("status")
+      .eq("household_id", householdId),
   ]);
 
   const allFailed =
@@ -104,12 +123,13 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  if (!VAPID_PUBLIC || !VAPID_PRIVATE) {
-    return NextResponse.json({ error: "VAPID not configured" }, { status: 500 });
+  const vapid = ensureVapidConfigured();
+  if (!vapid.ok) {
+    return NextResponse.json({ error: vapid.error }, { status: 500 });
   }
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
+  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
   if (!supabaseUrl || !serviceKey) {
     return NextResponse.json(
       { error: "Supabase service key missing" },
@@ -118,21 +138,24 @@ export async function GET(req: Request) {
   }
 
   const url = new URL(req.url);
-  const mode = url.searchParams.get("mode") ?? "digest";
+  const mode = (url.searchParams.get("mode") ?? "digest").trim();
   const householdId = (url.searchParams.get("householdId") ?? "default").trim();
 
   const supabase = createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  const counts = await getPendingCounts(supabase);
+  const counts = await getPendingCounts(supabase, householdId);
 
   if (counts.source === "none") {
     return NextResponse.json({
       ok: true,
       mode,
+      householdId,
+      subscriptionsFound: 0,
       sent: 0,
       cleaned: 0,
+      failed: 0,
       skipped: "no_state_source",
       counts,
     });
@@ -142,8 +165,11 @@ export async function GET(req: Request) {
     return NextResponse.json({
       ok: true,
       mode,
+      householdId,
+      subscriptionsFound: 0,
       sent: 0,
       cleaned: 0,
+      failed: 0,
       skipped: "no_pending_approvals",
       counts,
     });
@@ -157,8 +183,11 @@ export async function GET(req: Request) {
     return NextResponse.json({
       ok: true,
       mode,
+      householdId,
+      subscriptionsFound: 0,
       sent: 0,
       cleaned: 0,
+      failed: 0,
       skipped: "nothing_open",
       counts,
     });
@@ -211,9 +240,15 @@ export async function GET(req: Request) {
       } catch (err: unknown) {
         const record =
           typeof err === "object" && err !== null
-            ? (err as { statusCode?: unknown; status?: unknown; body?: unknown; message?: unknown })
+            ? (err as {
+                statusCode?: unknown;
+                status?: unknown;
+                body?: unknown;
+                message?: unknown;
+              })
             : {};
-        const statusCode = Number(record.statusCode ?? record.status ?? 0) || undefined;
+        const statusCode =
+          Number(record.statusCode ?? record.status ?? 0) || undefined;
 
         if (statusCode === 404 || statusCode === 410) {
           staleIdSet.add(sub.id);
@@ -256,6 +291,7 @@ export async function GET(req: Request) {
   return NextResponse.json({
     ok: true,
     mode,
+    householdId,
     subscriptionsFound: (subs ?? []).length,
     sent,
     cleaned: deleteError ? 0 : staleIds.length,
