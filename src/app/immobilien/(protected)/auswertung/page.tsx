@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
 import { getSupabaseServer } from "@/lib/supabase";
 import { getOwnerLoanSchedules } from "@/lib/immoLoanSchedules";
+import { AuswertungExportBar } from "@/components/immo/AuswertungExportBar";
 import { ImmoComparisonClient } from "@/components/immo/ImmoComparisonClient";
 import { LoanScheduleManager } from "@/components/immo/LoanScheduleManager";
 import type { ImmoJournalRow } from "@/lib/immoExport";
@@ -168,6 +169,11 @@ export default async function AuswertungPage() {
           </span>
         </div>
       )}
+
+      <AuswertungExportBar
+        rows={comparisonRows}
+        propertyLabel="warthaer-str-14-we14"
+      />
 
       <ImmoComparisonClient rows={comparisonRows} loanSchedules={loanSchedules} />
 
