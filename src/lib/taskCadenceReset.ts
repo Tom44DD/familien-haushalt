@@ -6,10 +6,16 @@ const MS_PER_DAY = 86_400_000;
 export type StreakResetOptions = {
   isPausedNow?: boolean;
   scheduleMode?: "daily" | "weekdays";
+  skippedDates?: string[];
 };
 
 export type ApprovalStreakOptions = {
   allowEarlyCompletionStreak?: boolean;
+};
+
+type TaskWithSkipArray = ChoreTask & {
+  skippedDates?: string[];
+  skipped_dates?: string[];
 };
 
 function getBerlinParts(date: Date): {
@@ -58,7 +64,6 @@ export function getBerlinDateKey(date: Date = new Date()): string {
 function getIsoWeekKey(date: Date): string {
   const { year, month, day, weekdayIso } = getBerlinParts(date);
   const utcDate = new Date(Date.UTC(year, month - 1, day));
-  // Auf den Donnerstag der aktuellen ISO-Woche schieben
   utcDate.setUTCDate(utcDate.getUTCDate() + (4 - weekdayIso));
 
   const isoYear = utcDate.getUTCFullYear();
@@ -79,6 +84,19 @@ function parseDateKeyToUtcDayIndex(dateKey: string): number | null {
   const day = Number(match[3]);
   const idx = Math.floor(Date.UTC(year, month - 1, day) / MS_PER_DAY);
   return Number.isFinite(idx) ? idx : null;
+}
+
+function utcDayIndexToDateKey(dayIndex: number): string {
+  const dt = new Date(dayIndex * MS_PER_DAY);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function isWeekendDayIndex(dayIndex: number): boolean {
+  const weekday = new Date(dayIndex * MS_PER_DAY).getUTCDay(); // 0 = So, 6 = Sa
+  return weekday === 0 || weekday === 6;
 }
 
 export function normalizeTaskRecurrence(
@@ -191,6 +209,16 @@ export function isApprovedTaskHiddenUntilNextCycle(
   if (task.status !== "approved") return false;
   if (task.cadence === "once") return false;
 
+  if (task.streak?.lastApprovedDate) {
+    const approvedPeriod = getCadencePeriodKey(
+      task.cadence,
+      new Date(`${task.streak.lastApprovedDate}T12:00:00Z`),
+      task.recurrence
+    );
+    const currentPeriod = getCadencePeriodKey(task.cadence, now, task.recurrence);
+    return approvedPeriod === currentPeriod;
+  }
+
   const updatedMs = Date.parse(task.updatedAt);
   if (!Number.isFinite(updatedMs)) return false;
 
@@ -232,9 +260,6 @@ export function shouldIncrementTaskStreakOnApproval(
         ? parseDateKeyToUtcDayIndex(rec.anchorDate)
         : null;
 
-      // Nur dann als gleicher Bucket blockieren, wenn anchorDate mit dem
-      // bisherigen Zyklus konsistent ist; bei nachträglicher Anchor-Änderung
-      // nicht dauerhaft blockieren.
       const lastBucket = getCustomBucketIndex(
         task.recurrence,
         streak.lastApprovedDate,
@@ -270,7 +295,21 @@ export function shouldResetTaskStreakOnDate(
   const streak = task.streak;
   if (!streak?.enabled || (streak.count ?? 0) <= 0) return false;
   if (streak.paused || options?.isPausedNow) return false;
-  if (task.skippedDate === todayKey) return false;
+
+  const taskMeta = task as TaskWithSkipArray;
+  const skipSet = new Set<string>(options?.skippedDates ?? []);
+  if (task.skippedDate) skipSet.add(task.skippedDate);
+  if (Array.isArray(taskMeta.skippedDates)) {
+    for (const d of taskMeta.skippedDates) {
+      if (typeof d === "string" && d) skipSet.add(d);
+    }
+  }
+  if (Array.isArray(taskMeta.skipped_dates)) {
+    for (const d of taskMeta.skipped_dates) {
+      if (typeof d === "string" && d) skipSet.add(d);
+    }
+  }
+  if (skipSet.has(todayKey)) return false;
 
   const lastKey = streak.lastApprovedDate;
   if (!lastKey) return false;
@@ -281,13 +320,20 @@ export function shouldResetTaskStreakOnDate(
     return false;
   }
 
-  if (task.cadence === "custom") {
-    const spanDays = getCustomIntervalSpanDays(task.recurrence);
-    return todayIdx - lastIdx > spanDays + 1;
-  }
+  const scheduleMode = streak.scheduleMode ?? options?.scheduleMode ?? "daily";
 
   if (task.cadence === "daily") {
-    return todayIdx - lastIdx > 1;
+    for (let idx = lastIdx + 1; idx < todayIdx; idx += 1) {
+      if (scheduleMode === "weekdays" && isWeekendDayIndex(idx)) continue;
+      const key = utcDayIndexToDateKey(idx);
+      if (!skipSet.has(key)) return true;
+    }
+    return false;
+  }
+
+  if (task.cadence === "custom") {
+    const spanDays = getCustomIntervalSpanDays(task.recurrence);
+    return todayIdx - lastIdx > spanDays;
   }
 
   return false;

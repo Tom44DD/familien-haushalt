@@ -1,5 +1,7 @@
 import type { RewardType, StreakGoal, StreakScheduleMode } from "@/types/household";
 
+export type { StreakScheduleMode };
+
 export type StreakRewardType = Extract<RewardType, "screen_time_min" | "money_eur">;
 
 export interface StreakMilestoneReward {
@@ -57,4 +59,51 @@ export function isPauseActive(
   if (!pausedUntil) return true;
   if (!isValidDateKey(pausedUntil)) return true;
   return todayKey <= pausedUntil;
+}
+
+export function isWeekdayInBerlin(dateKey: string): boolean {
+  if (!isValidDateKey(dateKey)) return true;
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const day = dt.getUTCDay(); // 0 = So, 6 = Sa
+  return day !== 0 && day !== 6;
+}
+
+export function isScheduledDayInBerlin(
+  dateKey: string,
+  mode: StreakScheduleMode = "daily"
+): boolean {
+  if (mode === "weekdays") return isWeekdayInBerlin(dateKey);
+  return true;
+}
+
+export function shouldResetStreak({
+  lastApprovedDate,
+  todayKey = getBerlinTodayKey(),
+  scheduleMode = "daily",
+  paused,
+  pausedUntil,
+  skippedDates = [],
+}: {
+  lastApprovedDate?: string;
+  todayKey?: string;
+  scheduleMode?: StreakScheduleMode;
+  paused?: boolean;
+  pausedUntil?: string;
+  skippedDates?: string[];
+}): boolean {
+  if (isPauseActive(paused, pausedUntil, todayKey)) return false;
+  if (!lastApprovedDate || !isValidDateKey(lastApprovedDate)) return false;
+
+  const skippedSet = new Set(skippedDates);
+  let cursor = addDaysToDateKey(lastApprovedDate, 1);
+
+  while (cursor < todayKey) {
+    if (isScheduledDayInBerlin(cursor, scheduleMode) && !skippedSet.has(cursor)) {
+      return true;
+    }
+    cursor = addDaysToDateKey(cursor, 1);
+  }
+
+  return false;
 }

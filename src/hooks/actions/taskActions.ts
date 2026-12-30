@@ -335,7 +335,9 @@ export function applyApproveTask(
   if (prevStreak) {
     const isSameDay = prevStreak.lastApprovedDate === today;
 
-    if (target.cadence === "custom") {
+    if (isSameDay) {
+      nextStreak = prevStreak;
+    } else if (target.cadence === "custom") {
       const canIncrement = shouldIncrementTaskStreakOnApproval(
         target,
         today,
@@ -350,7 +352,7 @@ export function applyApproveTask(
         state: stateWithPause,
       });
 
-      if (isSameDay || !canIncrement) {
+      if (!canIncrement) {
         nextStreak = {
           ...prevStreak,
           lastApprovedDate: prevStreak.lastApprovedDate ?? today,
@@ -388,9 +390,7 @@ export function applyApproveTask(
             state: stateWithPause,
           }));
 
-      if (isSameDay) {
-        nextStreak = prevStreak;
-      } else if (isConsecutive) {
+      if (isConsecutive) {
         nextStreak = {
           ...prevStreak,
           count: prevStreak.count + 1,
@@ -436,7 +436,7 @@ export function applyApproveTask(
           ? didIncrementStreak
             ? Math.max(m.streakDays, nextStreak.count)
             : m.streakDays
-          : m.streakDays + 1;
+          : m.streakDays;
 
         return {
           ...m,

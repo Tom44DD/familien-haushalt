@@ -11,8 +11,14 @@ export interface StreakResetOptions {
   globalScheduleMode?: StreakScheduleMode;
 }
 
-type TaskWithSkipMeta = ChoreTask & {
+type TaskWithMeta = ChoreTask & {
   skippedDates?: string[];
+  skipped_dates?: string[];
+  skipped_date?: string | null;
+  streak?: ChoreTask["streak"] & {
+    lastApprovedDate?: string;
+    lastResetPeriodKey?: string;
+  };
 };
 
 function getBerlinDateParts(isoOrDate: string | Date): {
@@ -68,8 +74,22 @@ function getPeriodKey(
   return getCadencePeriodKey(task.cadence, date, task.recurrence);
 }
 
+function collectSkipDates(task: TaskWithMeta): Set<string> {
+  const skipSet = new Set<string>();
+  for (const list of [task.skippedDates, task.skipped_dates]) {
+    if (Array.isArray(list)) {
+      for (const d of list) {
+        if (typeof d === "string" && d) skipSet.add(d);
+      }
+    }
+  }
+  if (task.skippedDate) skipSet.add(task.skippedDate);
+  if (task.skipped_date) skipSet.add(task.skipped_date);
+  return skipSet;
+}
+
 function wasSkippedInPreviousPeriod(
-  task: TaskWithSkipMeta,
+  task: TaskWithMeta,
   referenceTime: string,
   now: Date
 ): boolean {
@@ -80,12 +100,7 @@ function wasSkippedInPreviousPeriod(
 
   const refKey = getBerlinDateParts(refDate).dateKey;
   const nowKey = getBerlinDateParts(now).dateKey;
-  const skipSet = new Set<string>(
-    Array.isArray(task.skippedDates) ? task.skippedDates : []
-  );
-  if (task.skippedDate) {
-    skipSet.add(task.skippedDate);
-  }
+  const skipSet = collectSkipDates(task);
 
   for (const key of skipSet) {
     if (key >= refKey && key < nowKey) {
@@ -124,15 +139,17 @@ export function applyDueChoreResets(
   options: StreakResetOptions = {}
 ): { tasks: ChoreTask[]; resetCount: number } {
   const nowIso = now.toISOString();
+  const nowKey = getBerlinDateParts(now).dateKey;
   let resetCount = 0;
 
-  const nextTasks = tasks.map((task) => {
+  const nextTasks = tasks.map((rawTask) => {
+    const task = rawTask as TaskWithMeta;
     if (task.cadence === "once" || task.status === "open") {
-      return task;
+      return rawTask;
     }
 
     if (task.cadence === "custom" && !isCustomTaskDueOnDate(task, now)) {
-      return task;
+      return rawTask;
     }
 
     const referenceTime = task.updatedAt || nowIso;
@@ -140,36 +157,50 @@ export function applyDueChoreResets(
     const currentPeriod = getPeriodKey(task, now);
 
     if (!lastPeriod || !currentPeriod || lastPeriod === currentPeriod) {
-      return task;
+      return rawTask;
     }
 
-    const taskWithSkip = task as TaskWithSkipMeta;
-    const isPaused = Boolean(options.globalPaused || task.streak?.paused);
-    const skippedInGap = wasSkippedInPreviousPeriod(
-      taskWithSkip,
-      referenceTime,
-      now
-    );
+    const streak = task.streak;
+    const alreadyResetInCurrentPeriod =
+      Boolean(streak?.lastResetPeriodKey) &&
+      streak?.lastResetPeriodKey === currentPeriod;
+
+    const approvedTodayOrLater =
+      Boolean(streak?.lastApprovedDate) &&
+      String(streak?.lastApprovedDate) >= nowKey;
+
+    const isPaused = Boolean(options.globalPaused || streak?.paused);
+    const skippedInGap = wasSkippedInPreviousPeriod(task, referenceTime, now);
     const scheduleMode: StreakScheduleMode =
-      task.streak?.scheduleMode ?? options.globalScheduleMode ?? "daily";
+      streak?.scheduleMode ?? options.globalScheduleMode ?? "daily";
+
+    const wasApprovedInLastPeriod =
+      task.status === "approved" ||
+      (typeof streak?.lastApprovedDate === "string" &&
+        streak.lastApprovedDate.slice(0, 7) === lastPeriod.slice(0, 7));
+
     const skipStreakReset =
       isPaused ||
       skippedInGap ||
+      alreadyResetInCurrentPeriod ||
+      approvedTodayOrLater ||
+      !wasApprovedInLastPeriod ||
       (scheduleMode === "weekdays" && isWeekendInBerlin(now));
 
     resetCount += 1;
     return {
-      ...task,
+      ...rawTask,
       status: "open" as const,
       completedById: undefined,
       approvedById: undefined,
       updatedAt: nowIso,
-      streak: task.streak
+      streak: streak
         ? {
-            ...task.streak,
-            count: skipStreakReset ? task.streak.count : 0,
-            paused: isPaused ? true : task.streak.paused,
+            ...streak,
+            count: skipStreakReset ? streak.count : 0,
+            paused: isPaused ? true : streak.paused,
             scheduleMode,
+            lastResetPeriodKey: currentPeriod,
           }
         : undefined,
     };

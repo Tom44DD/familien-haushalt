@@ -25,7 +25,12 @@ import {
   HOUSEHOLD_STATE_ID,
   upsertHouseholdMetaRow,
 } from "@/lib/householdDbMeta";
-import { HouseholdState, StreakGoal, TaskRecurrence } from "@/types/household";
+import {
+  HouseholdState,
+  StreakGoal,
+  TaskRecurrence,
+  TaskStreakConfig,
+} from "@/types/household";
 
 export const HOUSEHOLD_STORAGE_KEY = "familien_haushalt_v2";
 export { HOUSEHOLD_STATE_ID };
@@ -45,6 +50,11 @@ type TaskWithSkippedDates = HouseholdState["tasks"][number] & {
   skippedDates?: string[];
 };
 
+type StreakWithOptionalMeta = TaskStreakConfig & {
+  last_approved_date?: string;
+  pausedUntil?: string;
+};
+
 type StreakGoalWithPause = StreakGoal & {
   currentCount?: number;
   streakDays?: number;
@@ -59,6 +69,77 @@ type StreakGoalWithPause = StreakGoal & {
     { rewardType: "screen_time_min" | "money_eur"; rewardAmount: number }
   >;
 };
+
+function normalizeDateKey(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(value.trim());
+  return match ? match[1] : undefined;
+}
+
+function sanitizeStreakForRow(
+  streak: unknown
+): StreakWithOptionalMeta | undefined {
+  if (!streak || typeof streak !== "object") return undefined;
+  const s = streak as Record<string, unknown>;
+  const count = Number(s.count);
+  const targetDays = Number(s.targetDays);
+  const lastApprovedDate = normalizeDateKey(
+    s.lastApprovedDate ?? s.last_approved_date
+  );
+  const scheduleMode = normalizeScheduleMode(s.scheduleMode);
+
+  return {
+    enabled: Boolean(s.enabled),
+    count: Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0,
+    targetDays: Number.isFinite(targetDays)
+      ? Math.max(1, Math.round(targetDays))
+      : 7,
+    ...(lastApprovedDate ? { lastApprovedDate } : {}),
+    ...(scheduleMode ? { scheduleMode } : {}),
+    ...(typeof s.paused === "boolean" ? { paused: s.paused } : {}),
+    ...(typeof s.pauseReason === "string" && s.pauseReason.trim()
+      ? { pauseReason: s.pauseReason.trim() }
+      : {}),
+    ...(typeof s.pausedAt === "string" && s.pausedAt.trim()
+      ? { pausedAt: s.pausedAt.trim() }
+      : {}),
+    ...(typeof s.pausedUntil === "string" && s.pausedUntil.trim()
+      ? { pausedUntil: s.pausedUntil.trim() }
+      : {}),
+  };
+}
+
+function mergeStreakWithRemote(
+  localStreak: StreakWithOptionalMeta | undefined,
+  remoteStreak: unknown
+): StreakWithOptionalMeta | undefined {
+  const local = sanitizeStreakForRow(localStreak);
+  const remote = sanitizeStreakForRow(remoteStreak);
+
+  if (!local) return remote;
+  if (!remote) return local;
+
+  const localDate = local.lastApprovedDate ?? "";
+  const remoteDate = remote.lastApprovedDate ?? "";
+
+  if (remoteDate > localDate) {
+    return {
+      ...local,
+      count: Math.max(remote.count, local.count),
+      lastApprovedDate: remoteDate,
+    };
+  }
+
+  if (localDate === remoteDate && localDate) {
+    return {
+      ...local,
+      count: Math.max(local.count, remote.count),
+      lastApprovedDate: localDate,
+    };
+  }
+
+  return local;
+}
 
 function mergeStreakGoalPauseFields(
   sanitizedGoals: StreakGoal[],
@@ -395,7 +476,6 @@ export async function fetchHouseholdStateFromSupabase(
     pauseMeta,
   });
 
-  // Fallback-Merge für skippedDates und recurrence aus chore_tasks
   const skippedDatesById = new Map<string, string[]>();
   const recurrenceById = new Map<string, TaskRecurrence>();
   for (const row of taskRows) {
@@ -513,12 +593,33 @@ export async function saveHouseholdStateToSupabase(
       )
     : state.tasks;
 
+  const { data: existingTaskStreaks } =
+    scopedTasks.length > 0
+      ? await supabase
+          .from("chore_tasks")
+          .select("id, streak")
+          .in(
+            "id",
+            scopedTasks.map((t) => t.id)
+          )
+      : { data: [] as Array<{ id: string; streak?: unknown }> };
+
+  const remoteStreakById = new Map<string, unknown>();
+  for (const row of existingTaskStreaks ?? []) {
+    remoteStreakById.set(row.id as string, row.streak);
+  }
+
   const taskRows: TaskRowWithSkippedDates[] = scopedTasks.map((t, index) => {
     const taskWithSkipped = t as TaskWithSkippedDates;
     const skippedDates = normalizeStringArray(taskWithSkipped.skippedDates);
     if (t.skippedDate && !skippedDates.includes(t.skippedDate)) {
       skippedDates.push(t.skippedDate);
     }
+
+    const mergedStreak =
+      t.streak !== undefined
+        ? mergeStreakWithRemote(t.streak, remoteStreakById.get(t.id))
+        : undefined;
 
     return {
       id: t.id,
@@ -541,7 +642,7 @@ export async function saveHouseholdStateToSupabase(
       sort_order: index,
       skipped_date: t.skippedDate ?? null,
       skipped_dates: skippedDates,
-      ...(t.streak !== undefined ? { streak: t.streak } : {}),
+      ...(mergedStreak !== undefined ? { streak: mergedStreak } : {}),
     };
   });
 
