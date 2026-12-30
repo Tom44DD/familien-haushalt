@@ -20,11 +20,18 @@ interface DbRow {
   expense_eur: number | string | null;
   note: string | null;
   receipt_name: string | null;
+  receipt_path: string | null;
+  receipt_required: boolean | null;
 }
 
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
-const toNum = (v: number | string | null | undefined) =>
-  Number.isFinite(Number(v)) ? Number(v) : 0;
+
+function toNum(v: number | string | null | undefined): number {
+  if (v === null || v === undefined) return 0;
+  if (typeof v === "string" && v.trim() === "") return 0;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
 
 function toCents(amount: number): number {
   return Math.round(amount * 100);
@@ -53,7 +60,7 @@ export default async function AuswertungPage() {
       .schema("immo")
       .from("journal_entries")
       .select(
-        "id, booking_date, doc_ref, entry_type, category, allocatable, status, income_eur, expense_eur, note, receipt_name"
+        "id, booking_date, doc_ref, entry_type, category, allocatable, status, income_eur, expense_eur, note, receipt_name, receipt_path, receipt_required"
       )
       .eq("owner_user_id", session.userId)
       .order("booking_date", { ascending: false }),
@@ -74,6 +81,7 @@ export default async function AuswertungPage() {
   const byCategory = new Map<
     string,
     {
+      label: string;
       income: number;
       expense: number;
       allocatableExpense: number;
@@ -83,8 +91,10 @@ export default async function AuswertungPage() {
 
   for (const r of rows) {
     const buffer = isBufferEntry(r);
-    const key = buffer ? `${r.category} (Puffer/Rücklage)` : r.category;
-    const cur = byCategory.get(key) ?? {
+    const mapKey = `${buffer ? "buf:" : "op:"}${r.category}`;
+    const label = buffer ? `${r.category} (Puffer/Rücklage)` : r.category;
+    const cur = byCategory.get(mapKey) ?? {
+      label,
       income: 0,
       expense: 0,
       allocatableExpense: 0,
@@ -95,7 +105,7 @@ export default async function AuswertungPage() {
     cur.income += inc;
     cur.expense += exp;
     if (r.allocatable) cur.allocatableExpense += exp;
-    byCategory.set(key, cur);
+    byCategory.set(mapKey, cur);
   }
 
   const entries = [...byCategory.entries()].sort(
@@ -111,6 +121,8 @@ export default async function AuswertungPage() {
     const amountCents = isIncome
       ? toCents(toNum(r.income_eur))
       : toCents(toNum(r.expense_eur));
+    const receiptRequired = Boolean(r.receipt_required);
+    const hasReceipt = Boolean(r.receipt_path || r.receipt_name);
 
     return {
       id: r.id,
@@ -123,6 +135,8 @@ export default async function AuswertungPage() {
       amount_cents: amountCents,
       notes: r.note,
       receipt_name: r.receipt_name,
+      receipt_required: receiptRequired,
+      receipt_missing: receiptRequired && !hasReceipt,
     };
   });
 
@@ -164,9 +178,9 @@ export default async function AuswertungPage() {
           Nach Kategorie
         </h2>
 
-        {entries.map(([category, v]) => (
+        {entries.map(([key, v]) => (
           <div
-            key={category}
+            key={key}
             className={`space-y-3 rounded-3xl border p-5 ${
               v.isBuffer
                 ? "border-amber-400/35 bg-[#161518]"
@@ -175,7 +189,7 @@ export default async function AuswertungPage() {
           >
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-slate-100">{category}</span>
+                <span className="font-semibold text-slate-100">{v.label}</span>
                 {v.isBuffer && (
                   <span className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                     Rücklage / nicht im Eigenbeitrag
