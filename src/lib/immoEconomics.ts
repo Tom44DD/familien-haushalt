@@ -14,6 +14,9 @@ export interface PropertyEconomicsInput {
   estimatedValueEur?: number | null;
   operatingIncomeEur: number;
   operatingExpenseEur: number;
+  nonAllocatableExpenseEur?: number;
+  allocatableExpenseEur?: number;
+  monthlyReserveBufferEur?: number;
   journalCapexEur?: number;
   activeMonthlyPaymentEur: number;
   remainingDebtEur: number;
@@ -59,6 +62,10 @@ export interface PropertyEconomicsSummary {
   loanToValuePct: number | null;
   totalCashInvestedWithCapexEur: number;
   cashBreakEvenMonths: number | null;
+  breakEvenRentCashflowEur: number;
+  breakEvenRentWithBufferEur: number;
+  requiredRentDeltaEur: number;
+  requiredRentDeltaWithBufferEur: number;
 }
 
 function round2(value: number): number {
@@ -98,12 +105,37 @@ export function calculatePropertyEconomics(
   const annualAfaEstimateEur = round2(afaBaseEur * afaRate);
   const monthlyAfaEstimateEur = round2(annualAfaEstimateEur / 12);
 
-  const operatingNetEur = round2(
-    (input.operatingIncomeEur || 0) - (input.operatingExpenseEur || 0)
-  );
+  const operatingIncome = Number.isFinite(input.operatingIncomeEur)
+    ? input.operatingIncomeEur
+    : 0;
+  const operatingExpense = nonNeg(input.operatingExpenseEur);
+  const nonAllocatableExpense = nonNeg(input.nonAllocatableExpenseEur);
+  const allocatableExpense = nonNeg(input.allocatableExpenseEur);
+  const monthlyReserveBuffer = nonNeg(input.monthlyReserveBufferEur);
+
+  const operatingNetEur = round2(operatingIncome - operatingExpense);
   const monthlyRate = nonNeg(input.activeMonthlyPaymentEur);
   const monthlyCashflowAfterDebtEur = round2(operatingNetEur - monthlyRate);
   const annualCashflowAfterDebtEur = round2(monthlyCashflowAfterDebtEur * 12);
+
+  const effectiveExpenseForBreakEven =
+    nonAllocatableExpense > 0 || allocatableExpense > 0
+      ? nonAllocatableExpense + allocatableExpense
+      : operatingExpense;
+
+  const breakEvenRentCashflowEur = round2(
+    effectiveExpenseForBreakEven + monthlyRate
+  );
+  const breakEvenRentWithBufferEur = round2(
+    breakEvenRentCashflowEur + monthlyReserveBuffer
+  );
+
+  const requiredRentDeltaEur = round2(
+    Math.max(0, breakEvenRentCashflowEur - operatingIncome)
+  );
+  const requiredRentDeltaWithBufferEur = round2(
+    Math.max(0, breakEvenRentWithBufferEur - operatingIncome)
+  );
 
   const equity = nonNeg(input.equityInvestedEur);
   const cashOnCashPct =
@@ -149,6 +181,10 @@ export function calculatePropertyEconomics(
     loanToValuePct,
     totalCashInvestedWithCapexEur,
     cashBreakEvenMonths,
+    breakEvenRentCashflowEur,
+    breakEvenRentWithBufferEur,
+    requiredRentDeltaEur,
+    requiredRentDeltaWithBufferEur,
   };
 }
 

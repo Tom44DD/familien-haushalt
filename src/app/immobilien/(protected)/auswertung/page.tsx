@@ -3,6 +3,7 @@ import { getVerifiedImmoSession } from "@/lib/immoAuth";
 import { getSupabaseServer } from "@/lib/supabase";
 import { getOwnerLoanSchedules } from "@/lib/immoLoanSchedules";
 import { AuswertungExportBar } from "@/components/immo/AuswertungExportBar";
+import { BreakEvenRentCard } from "@/components/immo/BreakEvenRentCard";
 import { ImmoComparisonClient } from "@/components/immo/ImmoComparisonClient";
 import { LoanScheduleManager } from "@/components/immo/LoanScheduleManager";
 import type { ImmoJournalRow } from "@/lib/immoExport";
@@ -48,6 +49,19 @@ function isBufferEntry(row: DbRow): boolean {
   );
 }
 
+function getLoanMonthlyRateEur(schedule: unknown): number {
+  if (!schedule || typeof schedule !== "object") return 0;
+  const rec = schedule as Record<string, unknown>;
+  const raw =
+    rec.monthlyPaymentEur ??
+    rec.monthly_payment_eur ??
+    rec.monthlyRateEur ??
+    rec.monthly_rate_eur ??
+    rec.annuityEur ??
+    0;
+  return toNum(raw as number | string | null | undefined);
+}
+
 export default async function AuswertungPage() {
   const session = await getVerifiedImmoSession();
   if (!session) {
@@ -78,6 +92,28 @@ export default async function AuswertungPage() {
     (sum, r) => sum + toNum(r.expense_eur),
     0
   );
+
+  const activeLoanRateEur = loanSchedules
+    .filter((l) => Boolean(l.isActive))
+    .reduce((sum, l) => sum + getLoanMonthlyRateEur(l), 0);
+
+  const operatingIncomeSum = operatingRows.reduce(
+    (sum, r) => sum + toNum(r.income_eur),
+    0
+  );
+  const operatingExpenseSum = operatingRows.reduce(
+    (sum, r) => sum + toNum(r.expense_eur),
+    0
+  );
+
+  const monthsCount = Math.max(
+    1,
+    new Set(operatingRows.map((r) => r.booking_date?.slice(0, 7)).filter(Boolean))
+      .size
+  );
+  const currentMonthlyIncomeEur = operatingIncomeSum / monthsCount;
+  const monthlyOperatingExpenseEur = operatingExpenseSum / monthsCount;
+  const monthlyReserveBufferEur = bufferExpenseEur / monthsCount;
 
   const byCategory = new Map<
     string,
@@ -169,6 +205,13 @@ export default async function AuswertungPage() {
           </span>
         </div>
       )}
+
+      <BreakEvenRentCard
+        currentMonthlyIncomeEur={currentMonthlyIncomeEur}
+        monthlyLoanRateEur={activeLoanRateEur}
+        monthlyOperatingExpenseEur={monthlyOperatingExpenseEur}
+        monthlyReserveBufferEur={monthlyReserveBufferEur}
+      />
 
       <AuswertungExportBar
         rows={comparisonRows}
