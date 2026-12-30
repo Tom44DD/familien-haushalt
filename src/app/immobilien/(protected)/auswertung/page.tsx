@@ -3,12 +3,19 @@ import { getVerifiedImmoSession } from "@/lib/immoAuth";
 import { getSupabaseServer } from "@/lib/supabase";
 import { getOwnerLoanSchedules } from "@/lib/immoLoanSchedules";
 import { AuswertungExportBar } from "@/components/immo/AuswertungExportBar";
-import { BreakEvenRentCard } from "@/components/immo/BreakEvenRentCard";
+import { BreakEvenRentCardWithSave } from "@/components/immo/BreakEvenRentCardWithSave";
 import { ImmoComparisonClient } from "@/components/immo/ImmoComparisonClient";
 import { LoanScheduleManager } from "@/components/immo/LoanScheduleManager";
 import type { ImmoJournalRow } from "@/lib/immoExport";
+import { saveReserveBufferAction } from "./actions";
 
 export const dynamic = "force-dynamic";
+
+const PROPERTY_KEY = "warthaer-str-14-we14";
+const OPERATING_START_DATE = "2026-08-01";
+const DEFAULT_RESERVE_BUFFER_EUR = 100;
+const CONTRACTUAL_RETAINED_MONTHLY_EUR = 80;
+const CONTRACTUAL_HOA_AND_MGMT_MONTHLY_EUR = 264.01;
 
 interface DbRow {
   id: string;
@@ -17,6 +24,7 @@ interface DbRow {
   entry_type: "Einnahme" | "Ausgabe";
   category: string;
   allocatable: boolean | null;
+  retained_by_management?: boolean | null;
   status: "Bezahlt" | "Offen";
   income_eur: number | string | null;
   expense_eur: number | string | null;
@@ -67,6 +75,10 @@ function isBufferEntry(row: DbRow): boolean {
   );
 }
 
+function isPreOperatingEntry(row: DbRow): boolean {
+  return Boolean(row.booking_date && row.booking_date < OPERATING_START_DATE);
+}
+
 function isNonOperatingEntry(row: DbRow): boolean {
   if (isBufferEntry(row)) return true;
 
@@ -77,6 +89,21 @@ function isNonOperatingEntry(row: DbRow): boolean {
   if (note.includes("grunderwerbsteuer")) return true;
 
   return NON_OPERATING_TAGS.some((tag) => note.includes(tag));
+}
+
+function hasContractualHoaOrMgmtBooking(rows: DbRow[]): boolean {
+  return rows.some((r) => {
+    if (r.entry_type !== "Ausgabe") return false;
+    const cat = (r.category ?? "").toLowerCase();
+    const doc = (r.doc_ref ?? "").toLowerCase();
+    return (
+      cat.includes("hausgeld") ||
+      cat.includes("weg") ||
+      cat.includes("verwaltung") ||
+      doc.includes("weg") ||
+      doc.includes("verw")
+    );
+  });
 }
 
 function getLoanMonthlyRateEur(schedule: unknown): number {
@@ -106,16 +133,23 @@ export default async function AuswertungPage() {
 
   const supabase = getSupabaseServer();
 
-  const [{ data, error }, loanSchedules] = await Promise.all([
+  const [{ data, error }, loanSchedules, settingsResult] = await Promise.all([
     supabase
       .schema("immo")
       .from("journal_entries")
       .select(
-        "id, booking_date, doc_ref, entry_type, category, allocatable, status, income_eur, expense_eur, note, receipt_name, receipt_path, receipt_required"
+        "id, booking_date, doc_ref, entry_type, category, allocatable, retained_by_management, status, income_eur, expense_eur, note, receipt_name, receipt_path, receipt_required"
       )
       .eq("owner_user_id", session.userId)
       .order("booking_date", { ascending: false }),
     getOwnerLoanSchedules(session.userId),
+    supabase
+      .schema("immo")
+      .from("property_settings")
+      .select("monthly_reserve_buffer_eur")
+      .eq("owner_user_id", session.userId)
+      .eq("property_key", PROPERTY_KEY)
+      .maybeSingle(),
   ]);
 
   if (error) throw new Error(error.message);
@@ -123,7 +157,12 @@ export default async function AuswertungPage() {
   const rows = (data ?? []) as DbRow[];
   const bufferRows = rows.filter(isBufferEntry);
   const nonOperatingRows = rows.filter(isNonOperatingEntry);
-  const operatingRows = rows.filter((r) => !isNonOperatingEntry(r));
+  const preOperatingRows = rows.filter(
+    (r) => !isNonOperatingEntry(r) && isPreOperatingEntry(r)
+  );
+  const operatingRows = rows.filter(
+    (r) => !isNonOperatingEntry(r) && !isPreOperatingEntry(r)
+  );
 
   const bufferExpenseEur = bufferRows.reduce(
     (sum, r) => sum + toNum(r.expense_eur),
@@ -137,30 +176,51 @@ export default async function AuswertungPage() {
     (sum, r) => sum + toNum(r.income_eur),
     0
   );
+  const preOperatingExpenseEur = preOperatingRows.reduce(
+    (sum, r) => sum + toNum(r.expense_eur),
+    0
+  );
+  const preOperatingIncomeEur = preOperatingRows.reduce(
+    (sum, r) => sum + toNum(r.income_eur),
+    0
+  );
 
   const activeLoanRateEur = loanSchedules
     .filter((l) => Boolean(l.isActive))
     .reduce((sum, l) => sum + getLoanMonthlyRateEur(l), 0);
 
-  const operatingIncomeSum = operatingRows.reduce(
-    (sum, r) => sum + toNum(r.income_eur),
-    0
-  );
+  const operatingCashflowIncomeSum = operatingRows
+    .filter((r) => !r.retained_by_management)
+    .reduce((sum, r) => sum + toNum(r.income_eur), 0);
+  const operatingRetainedIncomeSum = operatingRows
+    .filter((r) => Boolean(r.retained_by_management))
+    .reduce((sum, r) => sum + toNum(r.income_eur), 0);
   const operatingExpenseSum = operatingRows.reduce(
     (sum, r) => sum + toNum(r.expense_eur),
     0
   );
 
   const operatingMonths = [
-    ...new Set(operatingRows.map((r) => r.booking_date?.slice(0, 7)).filter(Boolean)),
+    ...new Set(
+      operatingRows.map((r) => r.booking_date?.slice(0, 7)).filter(Boolean)
+    ),
   ].sort();
   const monthsCount = Math.max(1, operatingMonths.length);
   const latestMonth = operatingMonths[operatingMonths.length - 1];
 
-  const currentMonthlyIncomeEur = operatingIncomeSum / monthsCount;
+  const currentMonthlyIncomeEur =
+    (operatingCashflowIncomeSum + operatingRetainedIncomeSum) / monthsCount;
   const monthlyOperatingExpenseEur = operatingExpenseSum / monthsCount;
-  const annualizedOperatingExpenseEur = operatingExpenseSum / Math.max(12, monthsCount);
-  const monthlyReserveBufferEur = bufferExpenseEur / monthsCount;
+  const annualizedOperatingExpenseEur =
+    operatingExpenseSum / Math.max(12, monthsCount);
+
+  const savedBufferRaw = settingsResult.error
+    ? null
+    : settingsResult.data?.monthly_reserve_buffer_eur;
+  const monthlyReserveBufferEur =
+    savedBufferRaw !== null && savedBufferRaw !== undefined
+      ? Math.max(0, toNum(savedBufferRaw))
+      : DEFAULT_RESERVE_BUFFER_EUR;
 
   const lastMonthIncomeEur = latestMonth
     ? operatingRows
@@ -177,18 +237,23 @@ export default async function AuswertungPage() {
       allocatableExpense: number;
       isExcluded: boolean;
       isBuffer: boolean;
+      isPreOperating: boolean;
     }
   >();
 
   for (const r of rows) {
     const buffer = isBufferEntry(r);
-    const excluded = isNonOperatingEntry(r);
-    const mapKey = `${buffer ? "buf:" : excluded ? "cap:" : "op:"}${r.category}`;
+    const nonOp = isNonOperatingEntry(r);
+    const preOp = !nonOp && isPreOperatingEntry(r);
+    const excluded = nonOp || preOp;
+    const mapKey = `${buffer ? "buf:" : nonOp ? "cap:" : preOp ? "pre:" : "op:"}${r.category}`;
     const label = buffer
       ? `${r.category} (Puffer/Rücklage)`
-      : excluded
+      : nonOp
         ? `${r.category} (Anschaffung/Kapital)`
-        : r.category;
+        : preOp
+          ? `${r.category} (Vorlauf vor 08/2026)`
+          : r.category;
     const cur = byCategory.get(mapKey) ?? {
       label,
       income: 0,
@@ -196,6 +261,7 @@ export default async function AuswertungPage() {
       allocatableExpense: 0,
       isExcluded: excluded,
       isBuffer: buffer,
+      isPreOperating: preOp,
     };
     const inc = toNum(r.income_eur);
     const exp = toNum(r.expense_eur);
@@ -237,6 +303,8 @@ export default async function AuswertungPage() {
     };
   });
 
+  const opexIncludesHoaAndFee = hasContractualHoaOrMgmtBooking(operatingRows);
+
   return (
     <section className="min-h-screen space-y-8 rounded-3xl border border-[#242E42] bg-[#0B0F17] p-6 text-slate-100">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -245,30 +313,32 @@ export default async function AuswertungPage() {
             Warthaer Str. 14 · WE 14
           </span>
           <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-100">
-            Auswertung & Eigenbeitrag
+            Auswertung &amp; Eigenbeitrag
           </h1>
           <p className="text-sm text-slate-400">
-            Monatlicher Zuschussbedarf, Jahresvergleich, Darlehensplan, Nebenkostenbasis und Export.
+            Laufender Betrieb ab 08/2026 ({monthsCount} aktive Monate), Jahresvergleich,
+            Darlehensplan, Nebenkostenbasis und Export.
           </p>
         </div>
       </div>
 
-      {nonOperatingRows.length > 0 && (
+      {(nonOperatingRows.length > 0 || preOperatingRows.length > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-xs text-amber-200 tabular-nums">
           <span>
             Nicht-operative Buchungen ({nonOperatingRows.length}, inkl. Puffer:{" "}
-            {bufferRows.length}) sind aus dem laufenden Eigenbeitrag ausgeklammert,
-            bleiben aber in der Kategorieübersicht und im Export sichtbar.
+            {bufferRows.length}) und Vorlauf vor 08/2026 ({preOperatingRows.length}) sind
+            aus dem laufenden Break-Even ausgeklammert, bleiben aber in der
+            Kategorieübersicht und im Export sichtbar.
           </span>
           <span className="font-semibold">
-            Ausgeklammert: +{eur.format(nonOperatingIncomeEur)} / -
-            {eur.format(nonOperatingExpenseEur)} (Puffer:{" "}
+            Ausgeklammert: +{eur.format(nonOperatingIncomeEur + preOperatingIncomeEur)} / -
+            {eur.format(nonOperatingExpenseEur + preOperatingExpenseEur)} (Puffer-Journal:{" "}
             {eur.format(bufferExpenseEur)})
           </span>
         </div>
       )}
 
-      <BreakEvenRentCard
+      <BreakEvenRentCardWithSave
         currentMonthlyIncomeEur={currentMonthlyIncomeEur}
         monthlyLoanRateEur={activeLoanRateEur}
         monthlyOperatingExpenseEur={monthlyOperatingExpenseEur}
@@ -276,11 +346,15 @@ export default async function AuswertungPage() {
         annualizedOperatingExpenseEur={annualizedOperatingExpenseEur}
         lastMonthIncomeEur={lastMonthIncomeEur}
         basisMonths={monthsCount}
+        retainedByManagementEur={CONTRACTUAL_RETAINED_MONTHLY_EUR}
+        hoaAndManagementFeeEur={CONTRACTUAL_HOA_AND_MGMT_MONTHLY_EUR}
+        opexIncludesHoaAndFee={opexIncludesHoaAndFee}
+        onSaveBuffer={saveReserveBufferAction}
       />
 
       <AuswertungExportBar
         rows={comparisonRows}
-        propertyLabel="warthaer-str-14-we14"
+        propertyLabel={PROPERTY_KEY}
       />
 
       <ImmoComparisonClient rows={comparisonRows} loanSchedules={loanSchedules} />
@@ -308,7 +382,9 @@ export default async function AuswertungPage() {
                   <span className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                     {v.isBuffer
                       ? "Rücklage / nicht im Eigenbeitrag"
-                      : "Anschaffung/Kapital / nicht im Eigenbeitrag"}
+                      : v.isPreOperating
+                        ? "Vorlauf vor 08/2026 / nicht im Break-Even"
+                        : "Anschaffung/Kapital / nicht im Eigenbeitrag"}
                   </span>
                 )}
               </div>

@@ -1,5 +1,55 @@
 // src/lib/immoEconomics.ts
 
+export const OPERATING_START_MONTH = "2026-08";
+
+export type JournalEntryType = "Einnahme" | "Ausgabe";
+
+export interface JournalEntryLike {
+  booking_date: string; // YYYY-MM-DD
+  entry_type: JournalEntryType;
+  category: string;
+  income_eur: number;
+  expense_eur: number;
+  retained_by_management?: boolean;
+  is_non_operating?: boolean;
+}
+
+export interface OperatingWindowInput {
+  entries: JournalEntryLike[];
+  operatingStartMonth?: string; // Default: "2026-08"
+  asOfMonth?: string; // Default: "2026-12"
+  currentGrossRentMonthlyEur?: number;
+  debtServiceMonthlyEur: number; // z. B. 794.00
+  retainedMonthlyEur: number; // 80.00 (50 Strom + 30 Internet)
+  hoaMonthlyEur: number; // 194.01
+  managementFeeMonthlyEur: number; // 70.00
+  bufferMonthlyEur?: number; // 100.00 wenn aktiv, sonst 0
+  interestBufferMonthlyEur?: number; // Anschlusszins-Puffer
+  useContractualHoaAndFee?: boolean; // true = 264,01 € als Basis gegen Teil-Ist im Journal
+}
+
+export interface OperatingWindowSummary {
+  operatingStartMonth: string;
+  asOfMonth: string;
+  activeMonths: number;
+  cashflowIncomeEur: number;
+  retainedIncomeEur: number;
+  operatingExpenseEur: number;
+  avgOperatingExpenseMonthlyEur: number;
+  contractualHoaAndFeeMonthlyEur: number;
+  effectiveOpexMonthlyEur: number;
+  prePayoutDeductionsMonthlyEur: number;
+  debtServiceTotalEur: number;
+  netCashflowPeriodEur: number;
+  avgMonthlyCashflowEur: number;
+  targetGrossRentMonthlyEur: number;
+  expectedPayoutAtTargetMonthlyEur: number;
+  shortfallVsCurrentGrossEur: number;
+  excludedPurchaseCount: number;
+  excludedPurchaseIncomeEur: number;
+  excludedPurchaseExpenseEur: number;
+}
+
 export interface PropertyEconomicsInput {
   purchasePriceEur: number;
   furnitureEur?: number;
@@ -81,6 +131,17 @@ function nonNeg(value: number | null | undefined): number {
   return Math.max(0, value);
 }
 
+function monthKey(dateStr: string): string {
+  return dateStr.slice(0, 7);
+}
+
+export function countMonthsInclusive(startYm: string, endYm: string): number {
+  const [sy, sm] = startYm.split("-").map(Number);
+  const [ey, em] = endYm.split("-").map(Number);
+  if (!sy || !sm || !ey || !em) return 1;
+  return Math.max(1, (ey - sy) * 12 + (em - sm) + 1);
+}
+
 function elapsedMonths(startIso: string | null | undefined, asOf: Date): number {
   if (!startIso) return 0;
   const start = new Date(startIso);
@@ -89,6 +150,109 @@ function elapsedMonths(startIso: string | null | undefined, asOf: Date): number 
     (asOf.getUTCFullYear() - start.getUTCFullYear()) * 12 +
     (asOf.getUTCMonth() - start.getUTCMonth());
   return Math.max(0, diff);
+}
+
+export function computeOperatingEconomics(
+  input: OperatingWindowInput
+): OperatingWindowSummary {
+  const startYm = input.operatingStartMonth ?? OPERATING_START_MONTH;
+  const endYm = input.asOfMonth ?? "2026-12";
+  const activeMonths = countMonthsInclusive(startYm, endYm);
+
+  const purchaseEntries = input.entries.filter((e) => {
+    const ym = monthKey(e.booking_date);
+    return ym < startYm || Boolean(e.is_non_operating);
+  });
+
+  const operatingEntries = input.entries.filter((e) => {
+    const ym = monthKey(e.booking_date);
+    return ym >= startYm && ym <= endYm && !e.is_non_operating;
+  });
+
+  const cashflowIncomeEur = operatingEntries
+    .filter((e) => e.entry_type === "Einnahme" && !e.retained_by_management)
+    .reduce((sum, e) => sum + Number(e.income_eur || 0), 0);
+
+  const retainedIncomeEur = operatingEntries
+    .filter(
+      (e) => e.entry_type === "Einnahme" && Boolean(e.retained_by_management)
+    )
+    .reduce((sum, e) => sum + Number(e.income_eur || 0), 0);
+
+  const operatingExpenseEur = operatingEntries
+    .filter((e) => e.entry_type === "Ausgabe")
+    .reduce((sum, e) => sum + Number(e.expense_eur || 0), 0);
+
+  const hoaMonthly = nonNeg(input.hoaMonthlyEur);
+  const mgmtMonthly = nonNeg(input.managementFeeMonthlyEur);
+  const retainedMonthly = nonNeg(input.retainedMonthlyEur);
+  const debtServiceMonthly = nonNeg(input.debtServiceMonthlyEur);
+  const bufferMonthly = nonNeg(input.bufferMonthlyEur);
+  const interestBufferMonthly = nonNeg(input.interestBufferMonthlyEur);
+
+  const contractualHoaAndFeeMonthlyEur = round2(hoaMonthly + mgmtMonthly);
+  const avgOperatingExpenseMonthlyEur = operatingExpenseEur / activeMonths;
+
+  // Verhindert Verzerrung durch Nullmonate oder Teil-Ist im Journal.
+  const effectiveOpexMonthlyEur = input.useContractualHoaAndFee
+    ? Math.max(avgOperatingExpenseMonthlyEur, contractualHoaAndFeeMonthlyEur)
+    : avgOperatingExpenseMonthlyEur;
+
+  const prePayoutDeductionsMonthlyEur = round2(
+    retainedMonthly + contractualHoaAndFeeMonthlyEur
+  );
+
+  const targetGrossRentMonthlyEur =
+    debtServiceMonthly +
+    effectiveOpexMonthlyEur +
+    bufferMonthly +
+    interestBufferMonthly +
+    (input.useContractualHoaAndFee
+      ? retainedMonthly
+      : prePayoutDeductionsMonthlyEur);
+
+  const expectedPayoutAtTargetMonthlyEur =
+    targetGrossRentMonthlyEur - prePayoutDeductionsMonthlyEur;
+
+  const debtServiceTotalEur = debtServiceMonthly * activeMonths;
+  const netCashflowPeriodEur =
+    cashflowIncomeEur - operatingExpenseEur - debtServiceTotalEur;
+
+  const currentGrossRent = nonNeg(input.currentGrossRentMonthlyEur ?? 930);
+
+  const excludedPurchaseIncomeEur = purchaseEntries
+    .filter((e) => e.entry_type === "Einnahme")
+    .reduce((sum, e) => sum + Number(e.income_eur || 0), 0);
+
+  const excludedPurchaseExpenseEur = purchaseEntries
+    .filter((e) => e.entry_type === "Ausgabe")
+    .reduce((sum, e) => sum + Number(e.expense_eur || 0), 0);
+
+  return {
+    operatingStartMonth: startYm,
+    asOfMonth: endYm,
+    activeMonths,
+    cashflowIncomeEur: round2(cashflowIncomeEur),
+    retainedIncomeEur: round2(retainedIncomeEur),
+    operatingExpenseEur: round2(operatingExpenseEur),
+    avgOperatingExpenseMonthlyEur: round2(avgOperatingExpenseMonthlyEur),
+    contractualHoaAndFeeMonthlyEur,
+    effectiveOpexMonthlyEur: round2(effectiveOpexMonthlyEur),
+    prePayoutDeductionsMonthlyEur,
+    debtServiceTotalEur: round2(debtServiceTotalEur),
+    netCashflowPeriodEur: round2(netCashflowPeriodEur),
+    avgMonthlyCashflowEur: round2(netCashflowPeriodEur / activeMonths),
+    targetGrossRentMonthlyEur: round2(targetGrossRentMonthlyEur),
+    expectedPayoutAtTargetMonthlyEur: round2(
+      expectedPayoutAtTargetMonthlyEur
+    ),
+    shortfallVsCurrentGrossEur: round2(
+      targetGrossRentMonthlyEur - currentGrossRent
+    ),
+    excludedPurchaseCount: purchaseEntries.length,
+    excludedPurchaseIncomeEur: round2(excludedPurchaseIncomeEur),
+    excludedPurchaseExpenseEur: round2(excludedPurchaseExpenseEur),
+  };
 }
 
 export function calculateAmortizedDebtAsOf(params: {
@@ -284,7 +448,8 @@ export function simulateLoanAndWealthTrajectory(
   for (let m = 1; m <= months; m++) {
     const isPostFixedRate =
       fixedUntilMonths !== null && fixedUntilMonths > 0 && m > fixedUntilMonths;
-    const monthlyRate = (isPostFixedRate ? followUpAnnualRate : initialAnnualRate) / 12;
+    const monthlyRate =
+      (isPostFixedRate ? followUpAnnualRate : initialAnnualRate) / 12;
 
     const interestEur = round2(debt * monthlyRate);
     const rawPrincipal = Math.max(0, payment - interestEur);
