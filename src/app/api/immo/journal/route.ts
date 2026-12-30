@@ -11,6 +11,8 @@ const CreateImmoEntrySchema = z.object({
   unit: z.string().min(1).max(80).default("WE 14 Gesamt"),
   amountEur: z.number().positive(),
   allocatable: z.boolean().default(false),
+  retainedByManagement: z.boolean().optional(),
+  retained_by_management: z.boolean().optional(),
   status: z.enum(["Bezahlt", "Offen"]).default("Offen"),
   note: z.string().max(500).optional(),
   receiptRequired: z.boolean().optional(),
@@ -66,8 +68,10 @@ export async function POST(req: Request) {
   const effectiveReceiptRequired =
     d.receiptRequired ?? (d.entryType === "Ausgabe" || isCapexCategory(d.category));
   const effectiveReceiptMissing = d.receiptMissing ?? effectiveReceiptRequired;
+  const effectiveRetained =
+    d.retainedByManagement ?? d.retained_by_management ?? false;
 
-  const insertPayload: Record<string, unknown> = {
+  const basePayload: Record<string, unknown> = {
     owner_user_id: session.userId,
     booking_date: d.bookingDate,
     doc_ref: d.docRef.trim(),
@@ -79,6 +83,11 @@ export async function POST(req: Request) {
     allocatable: d.allocatable,
     status: d.status,
     note: d.note?.trim() ? d.note.trim() : null,
+  };
+
+  const insertPayload: Record<string, unknown> = {
+    ...basePayload,
+    retained_by_management: effectiveRetained,
   };
 
   if (d.receiptRequired !== undefined || d.receiptMissing !== undefined) {
@@ -96,25 +105,14 @@ export async function POST(req: Request) {
   if (
     error &&
     (error.code === "42703" ||
-      /receipt_required|receipt_missing/i.test(error.message ?? ""))
+      /receipt_required|receipt_missing|retained_by_management/i.test(
+        error.message ?? ""
+      ))
   ) {
-    const fallbackPayload = {
-      owner_user_id: session.userId,
-      booking_date: d.bookingDate,
-      doc_ref: d.docRef.trim(),
-      entry_type: d.entryType,
-      category: d.category.trim(),
-      unit: d.unit.trim(),
-      income_eur: d.entryType === "Einnahme" ? d.amountEur : 0,
-      expense_eur: d.entryType === "Ausgabe" ? d.amountEur : 0,
-      allocatable: d.allocatable,
-      status: d.status,
-      note: d.note?.trim() ? d.note.trim() : null,
-    };
     const retry = await supabase
       .schema("immo")
       .from("journal_entries")
-      .insert(fallbackPayload)
+      .insert(basePayload)
       .select()
       .single();
     data = retry.data;

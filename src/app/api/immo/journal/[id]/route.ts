@@ -11,6 +11,8 @@ const PatchImmoEntrySchema = z.object({
   unit: z.string().min(1).max(80).optional(),
   amountEur: z.number().positive().optional(),
   allocatable: z.boolean().optional(),
+  retainedByManagement: z.boolean().optional(),
+  retained_by_management: z.boolean().optional(),
   status: z.enum(["Bezahlt", "Offen"]).optional(),
   note: z.string().max(500).nullable().optional(),
   receiptRequired: z.boolean().optional(),
@@ -72,11 +74,19 @@ export async function PATCH(
     expense_eur: currentType === "Ausgabe" ? currentAmount : 0,
   };
 
+  const nextRetained =
+    d.retainedByManagement !== undefined
+      ? d.retainedByManagement
+      : d.retained_by_management;
+
   if (d.bookingDate !== undefined) updatePayload.booking_date = d.bookingDate;
   if (d.docRef !== undefined) updatePayload.doc_ref = d.docRef.trim();
   if (d.category !== undefined) updatePayload.category = d.category.trim();
   if (d.unit !== undefined) updatePayload.unit = d.unit.trim();
   if (d.allocatable !== undefined) updatePayload.allocatable = d.allocatable;
+  if (nextRetained !== undefined) {
+    updatePayload.retained_by_management = nextRetained;
+  }
   if (d.status !== undefined) updatePayload.status = d.status;
   if (d.note !== undefined) {
     updatePayload.note = d.note && d.note.trim() ? d.note.trim() : null;
@@ -96,10 +106,15 @@ export async function PATCH(
   if (error) {
     if (
       error.code === "42703" ||
-      /receipt_required|receipt_missing/i.test(error.message ?? "")
+      /receipt_required|receipt_missing|retained_by_management/i.test(
+        error.message ?? ""
+      )
     ) {
       return NextResponse.json(
-        { error: "Spalten receipt_required / receipt_missing fehlen in immo.journal_entries." },
+        {
+          error:
+            "Spalten receipt_required / receipt_missing / retained_by_management fehlen in immo.journal_entries.",
+        },
         { status: 400 }
       );
     }

@@ -2,20 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { inflateRawSync, inflateSync } from "node:zlib";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
 import { ALLOWED_RECEIPT_MIME, MAX_RECEIPT_BYTES } from "@/lib/immoReceipt";
+import {
+  extractLivingConceptsSplits,
+  type ParsedJournalSplit,
+} from "@/lib/immoReceiptParser";
 
 export const runtime = "nodejs";
-
-export interface ParsedJournalSplit {
-  entryType: "Einnahme" | "Ausgabe";
-  category: string;
-  unit: string;
-  docRef?: string;
-  amountEur: number;
-  allocatable: boolean;
-  status: "Bezahlt" | "Offen";
-  note: string;
-  excludeFromMonthlyContribution?: boolean;
-}
 
 interface ParseDraft {
   bookingDate: string | null;
@@ -140,12 +132,45 @@ function extractPdfTextLocal(buffer: Buffer): string {
     .trim();
 }
 
+async function extractPdfTextWithLibrary(buffer: Buffer): Promise<string> {
+  try {
+    const mod = await import("pdf-parse");
+    const pdfParse = (mod as unknown as { default?: (b: Buffer) => Promise<{ text?: string }> })
+      .default ?? (mod as unknown as (b: Buffer) => Promise<{ text?: string }>);
+    const res = await pdfParse(buffer);
+    return typeof res?.text === "string" ? res.text.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function isReadableText(text: string): boolean {
+  if (!text.trim()) return false;
+  const lower = text.toLowerCase();
+  if (
+    lower.includes("abrechnung") ||
+    lower.includes("auskehrung") ||
+    lower.includes("living concepts") ||
+    lower.includes("hausgeld") ||
+    lower.includes("kaltmiete") ||
+    lower.includes("verwalterpauschale")
+  ) {
+    return true;
+  }
+  const readableChars = (text.match(/[A-Za-zÄÖÜäöüß0-9€.,\s-]/g) ?? []).length;
+  const ratio = readableChars / text.length;
+  const hasWords = /[a-zA-ZäöüÄÖÜ]{4,}/.test(text);
+  return ratio > 0.85 && hasWords;
+}
+
 function normalizeExtractedText(text: string): string {
   return text
+    .replace(/\r\n/g, "\n")
     .replace(/\u00a0/g, " ")
     .replace(/[‐‑‒–—−]/g, "-")
     .replace(/\s*€\s*/g, " € ")
-    .replace(/\s+/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
@@ -203,7 +228,7 @@ function extractAmountsAfter(normalized: string, labelPattern: RegExp): string[]
   const match = normalized.match(labelPattern);
   if (!match) return [];
   const start = (match.index ?? 0) + match[0].length;
-  const tail = normalized.slice(start, start + 180);
+  const tail = normalized.slice(start, start + 220);
   return [...tail.matchAll(/-?\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}/g)].map(
     (m) => m[0]
   );
@@ -211,7 +236,9 @@ function extractAmountsAfter(normalized: string, labelPattern: RegExp): string[]
 
 function extractLivingConceptsUnitSplits(
   text: string | null | undefined,
-  baseRef: string
+  baseRef: string,
+  bookingDate: string,
+  fileName: string
 ): ParsedJournalSplit[] {
   if (typeof text !== "string" || !text.trim()) return [];
   const normalized = normalizeExtractedText(text);
@@ -281,9 +308,12 @@ function extractLivingConceptsUnitSplits(
     }
   };
 
-  const z1Vals = extractAmountsAfter(normalized, /Gadhgahi,\s*Samiha(?:\s+1)?/i);
+  const z1Vals = extractAmountsAfter(
+    normalized,
+    /Gadhga[hd]i,\s*Samiha(?:\s+1)?/i
+  );
   if (z1Vals.length >= 2) {
-    addUnitSplits("WG-Zimmer 1", "Z1", "Zimmer 1 (Gadhgahi, Samiha)", z1Vals);
+    addUnitSplits("WG-Zimmer 1", "Z1", "Zimmer 1 (Gadhgadhi, Samiha)", z1Vals);
   }
 
   const z2Vals = extractAmountsAfter(normalized, /Plahina,\s*Valeria(?:\s+2)?/i);
@@ -343,13 +373,38 @@ function extractLivingConceptsUnitSplits(
     }
   }
 
+  const pufferVals = extractAmountsAfter(
+    normalized,
+    /Puffer\s+für\s+Kleinstausgaben/i
+  );
+  if (pufferVals.length > 0) {
+    const pufferAmount = parseGermanAmount(pufferVals[0]);
+    if (pufferAmount > 0) {
+      splits.push({
+        entryType: "Ausgabe",
+        category: "Puffer / Rücklage",
+        unit: "WE 14 Gesamt",
+        docRef: `${baseRef}-PUFFER`,
+        amountEur: pufferAmount,
+        allocatable: false,
+        status: "Bezahlt",
+        note: "[puffer] Puffer für Kleinstausgaben",
+        excludeFromMonthlyContribution: true,
+      });
+    }
+  }
+
+  if (splits.length === 0) {
+    return extractLivingConceptsSplits(normalized, bookingDate, fileName);
+  }
+
   return splits;
 }
 
 function extractFallbackAmountEur(text: string): number | null {
   const normalized = normalizeExtractedText(text);
   const payoutMatch = normalized.match(
-    /(?:Auszahlung|Überweisung|Gesamtbetrag|Saldo|Endbetrag)[^0-9-]{0,40}(-?\d{1,3}(?:\.\d{3})*,\d{2})/i
+    /(?:Auszahlungsbetrag|Auszahlung|Überweisung|Gesamtbetrag|Saldo|Endbetrag)[^0-9-]{0,50}(-?\d{1,3}(?:\.\d{3})*,\d{2})/i
   );
   if (payoutMatch) {
     const val = parseGermanAmount(payoutMatch[1]);
@@ -388,56 +443,74 @@ export async function POST(req: NextRequest) {
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
-    const extractedText =
-      file.type === "application/pdf" ? extractPdfTextLocal(buffer) : "";
-    const normalizedText =
-      extractedText.length > 0 ? normalizeExtractedText(extractedText) : "";
+    let extractedText = "";
+    if (file.type === "application/pdf") {
+      const localText = extractPdfTextLocal(buffer);
+      if (isReadableText(localText)) {
+        extractedText = localText;
+      } else {
+        const libText = await extractPdfTextWithLibrary(buffer);
+        extractedText = isReadableText(libText) ? libText : localText;
+      }
+    }
+
+    const hasReadableText = isReadableText(extractedText);
+    const normalizedText = hasReadableText
+      ? normalizeExtractedText(extractedText)
+      : "";
 
     const detected = detectBookingDateAndRef(normalizedText, file.name);
+    const bookingDate =
+      detected.bookingDate ?? `${new Date().toISOString().slice(0, 7)}-01`;
     const baseRef =
       detected.docRef ?? `ABR-${new Date().toISOString().slice(0, 7)}`;
 
     const splits: ParsedJournalSplit[] =
       mode === "units" && normalizedText.length > 0
-        ? extractLivingConceptsUnitSplits(normalizedText, baseRef)
+        ? extractLivingConceptsUnitSplits(
+            normalizedText,
+            baseRef,
+            bookingDate,
+            file.name
+          )
         : [];
 
     const fallbackAmount =
       normalizedText.length > 0 ? extractFallbackAmountEur(normalizedText) : null;
 
-    const draft: ParseDraft =
-      normalizedText.length > 0
-        ? {
-            bookingDate: detected.bookingDate,
-            docRef: baseRef,
-            entryType: "Einnahme",
-            amountEur: fallbackAmount,
-            category: "Kaltmiete / WG",
-            allocatable: false,
-            note: "Living Concepts",
-            confidence: splits.length > 0 ? "high" : "medium",
-            source: "text",
-          }
-        : {
-            bookingDate: detected.bookingDate,
-            docRef: detected.docRef,
-            entryType: null,
-            amountEur: null,
-            category: null,
-            allocatable: null,
-            note: null,
-            confidence: "low",
-            source: "none",
-          };
+    const draft: ParseDraft = hasReadableText
+      ? {
+          bookingDate: detected.bookingDate,
+          docRef: baseRef,
+          entryType: "Einnahme",
+          amountEur: fallbackAmount,
+          category: "Kaltmiete / WG",
+          allocatable: false,
+          note: "Living Concepts",
+          confidence: splits.length > 0 ? "high" : "medium",
+          source: "text",
+        }
+      : {
+          bookingDate: detected.bookingDate,
+          docRef: detected.docRef,
+          entryType: null,
+          amountEur: null,
+          category: null,
+          allocatable: null,
+          note: null,
+          confidence: "low",
+          source: "none",
+        };
 
     return NextResponse.json({
       draft,
       splits,
       visionConfigured: false,
       visionUsed: false,
+      readableText: hasReadableText,
       extractedTextLength: extractedText.length,
       ...(process.env.NODE_ENV !== "production"
-        ? { textPreview: normalizedText.slice(0, 600) }
+        ? { textPreview: extractedText.slice(0, 600) }
         : {}),
     });
   } catch (err) {

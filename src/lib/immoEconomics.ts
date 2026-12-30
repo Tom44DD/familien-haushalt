@@ -15,6 +15,7 @@ export interface PropertyEconomicsInput {
   estimatedValueEur?: number | null;
   operatingIncomeEur: number;
   operatingExpenseEur: number;
+  retainedByManagementIncomeEur?: number;
   nonAllocatableExpenseEur?: number;
   allocatableExpenseEur?: number;
   monthlyReserveBufferEur?: number;
@@ -55,6 +56,8 @@ export interface PropertyEconomicsSummary {
   afaBaseEur: number;
   annualAfaEstimateEur: number;
   monthlyAfaEstimateEur: number;
+  operatingIncomeCashflowEur: number;
+  retainedByManagementIncomeEur: number;
   operatingNetEur: number;
   monthlyCashflowAfterDebtEur: number;
   annualCashflowAfterDebtEur: number;
@@ -149,15 +152,20 @@ export function calculatePropertyEconomics(
   const annualAfaEstimateEur = round2(afaBaseEur * afaRate);
   const monthlyAfaEstimateEur = round2(annualAfaEstimateEur / 12);
 
-  const operatingIncome = Number.isFinite(input.operatingIncomeEur)
+  const retainedByManagementIncome = nonNeg(input.retainedByManagementIncomeEur);
+  const rawOperatingIncome = Number.isFinite(input.operatingIncomeEur)
     ? input.operatingIncomeEur
     : 0;
+  // Einbehaltene Abschläge (z. B. Strom/Internet) aus dem Auszahlungs-Cashflow heraushalten.
+  const operatingIncomeCashflow = round2(
+    Math.max(0, rawOperatingIncome - retainedByManagementIncome)
+  );
   const operatingExpense = nonNeg(input.operatingExpenseEur);
   const nonAllocatableExpense = nonNeg(input.nonAllocatableExpenseEur);
   const allocatableExpense = nonNeg(input.allocatableExpenseEur);
   const monthlyReserveBuffer = nonNeg(input.monthlyReserveBufferEur);
 
-  const operatingNetEur = round2(operatingIncome - operatingExpense);
+  const operatingNetEur = round2(operatingIncomeCashflow - operatingExpense);
   const monthlyRate = nonNeg(input.activeMonthlyPaymentEur);
   const monthlyCashflowAfterDebtEur = round2(operatingNetEur - monthlyRate);
   const annualCashflowAfterDebtEur = round2(monthlyCashflowAfterDebtEur * 12);
@@ -175,10 +183,10 @@ export function calculatePropertyEconomics(
   );
 
   const requiredRentDeltaEur = round2(
-    Math.max(0, breakEvenRentCashflowEur - operatingIncome)
+    Math.max(0, breakEvenRentCashflowEur - operatingIncomeCashflow)
   );
   const requiredRentDeltaWithBufferEur = round2(
-    Math.max(0, breakEvenRentWithBufferEur - operatingIncome)
+    Math.max(0, breakEvenRentWithBufferEur - operatingIncomeCashflow)
   );
 
   const equity = nonNeg(input.equityInvestedEur);
@@ -217,6 +225,8 @@ export function calculatePropertyEconomics(
     afaBaseEur,
     annualAfaEstimateEur,
     monthlyAfaEstimateEur,
+    operatingIncomeCashflowEur: operatingIncomeCashflow,
+    retainedByManagementIncomeEur: round2(retainedByManagementIncome),
     operatingNetEur,
     monthlyCashflowAfterDebtEur,
     annualCashflowAfterDebtEur,

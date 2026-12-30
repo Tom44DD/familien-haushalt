@@ -21,6 +21,7 @@ interface DbJournalRow {
   income_eur: number | string | null;
   expense_eur: number | string | null;
   allocatable: boolean | null;
+  retained_by_management?: boolean | null;
   status: "Bezahlt" | "Offen";
   note: string | null;
   receipt_path?: string | null;
@@ -51,6 +52,10 @@ function isReceiptMissingRow(row: DbJournalRow): boolean {
   return isReceiptRequiredRow(row) && !hasReceipt;
 }
 
+function isRetainedByManagementRow(row: DbJournalRow): boolean {
+  return Boolean(row.retained_by_management);
+}
+
 function parseExportProfile(raw: string | null): ExportProfile {
   return raw === "utility_settlement" ? "utility_settlement" : "tax_advisor";
 }
@@ -71,12 +76,14 @@ export async function GET(req: NextRequest) {
   const allocatableParam = searchParams.get("allocatable");
   const receiptRequiredParam = searchParams.get("receiptRequired");
   const receiptMissingParam = searchParams.get("receiptMissing");
+  const includeRetainedParam = searchParams.get("includeRetained");
+  const retainedOnlyParam = searchParams.get("retainedOnly");
   const q = searchParams.get("q")?.trim().toLowerCase() ?? "";
 
   const supabase = getSupabaseServer();
 
   const selectWithFlags =
-    "id,booking_date,doc_ref,entry_type,category,unit,income_eur,expense_eur,allocatable,status,note,receipt_path,receipt_name,receipt_required,receipt_missing";
+    "id,booking_date,doc_ref,entry_type,category,unit,income_eur,expense_eur,allocatable,retained_by_management,status,note,receipt_path,receipt_name,receipt_required,receipt_missing";
   const selectFallback =
     "id,booking_date,doc_ref,entry_type,category,unit,income_eur,expense_eur,allocatable,status,note,receipt_path,receipt_name";
 
@@ -112,7 +119,9 @@ export async function GET(req: NextRequest) {
   if (
     error &&
     (error.code === "42703" ||
-      /receipt_required|receipt_missing/i.test(error.message ?? ""))
+      /receipt_required|receipt_missing|retained_by_management/i.test(
+        error.message ?? ""
+      ))
   ) {
     const retry = await buildQuery(selectFallback);
     data = retry.data;
@@ -124,6 +133,12 @@ export async function GET(req: NextRequest) {
   }
 
   let dbRows = (data ?? []) as unknown as DbJournalRow[];
+
+  if (retainedOnlyParam === "true") {
+    dbRows = dbRows.filter((r) => isRetainedByManagementRow(r));
+  } else if (includeRetainedParam !== "true") {
+    dbRows = dbRows.filter((r) => !isRetainedByManagementRow(r));
+  }
 
   if (profile === "utility_settlement") {
     dbRows = dbRows.filter((r) => Boolean(r.allocatable));
@@ -150,6 +165,7 @@ export async function GET(req: NextRequest) {
     const eurAmount = isIncome ? toNum(r.income_eur) : toNum(r.expense_eur);
     const required = isReceiptRequiredRow(r);
     const missing = isReceiptMissingRow(r);
+    const retained = isRetainedByManagementRow(r);
 
     return {
       id: r.id,
@@ -158,24 +174,30 @@ export async function GET(req: NextRequest) {
       category: r.category,
       entry_type: isIncome ? "income" : "expense",
       allocatable: Boolean(r.allocatable),
+      retained_by_management: retained,
       status: r.status === "Bezahlt" ? "paid" : "open",
       amount_cents: Math.round(eurAmount * 100),
       notes: r.note,
       receipt_name: r.receipt_name,
       receipt_required: required,
       receipt_missing: missing,
-    };
+    } as ImmoJournalRow;
   });
 
   const stamp = new Date().toISOString().slice(0, 10);
   const rawPayload =
-  format === "datev"
-    ? buildImmoDatevCsv(rows, { profile })
-    : buildImmoCsv(rows, { profile });
+    format === "datev"
+      ? buildImmoDatevCsv(rows, { profile })
+      : buildImmoCsv(rows, { profile });
   const payload = rawPayload.startsWith("\uFEFF")
     ? rawPayload
     : `\uFEFF${rawPayload}`;
-  const profileSlug = profile === "utility_settlement" ? "nebenkosten" : "steuerberater";
+  const profileSlug =
+    retainedOnlyParam === "true"
+      ? "einbehalte"
+      : profile === "utility_settlement"
+        ? "nebenkosten"
+        : "steuerberater";
   const filename =
     format === "datev"
       ? `warthaer-14-we14-${profileSlug}-datev-${stamp}.csv`

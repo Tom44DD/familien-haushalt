@@ -32,6 +32,7 @@ export interface EditableJournalEntry {
   category: string;
   unit: string;
   allocatable: boolean;
+  retained_by_management?: boolean;
   status: "Bezahlt" | "Offen";
   note: string | null;
 }
@@ -76,6 +77,9 @@ function JournalEditModalForm({
     initialAmount > 0 ? initialAmount.toFixed(2).replace(".", ",") : ""
   );
   const [allocatable, setAllocatable] = useState(Boolean(entry.allocatable));
+  const [retainedByManagement, setRetainedByManagement] = useState(
+    Boolean(entry.retained_by_management)
+  );
   const [status, setStatus] = useState<"Bezahlt" | "Offen">(entry.status);
   const [note, setNote] = useState(entry.note ?? "");
   const [saving, setSaving] = useState(false);
@@ -105,6 +109,7 @@ function JournalEditModalForm({
           unit,
           amountEur: numericAmount,
           allocatable,
+          retainedByManagement,
           status,
           note: note.trim() ? note.trim() : null,
         }),
@@ -120,6 +125,11 @@ function JournalEditModalForm({
         return;
       }
 
+      const nextRetained =
+        typeof body.retained_by_management === "boolean"
+          ? body.retained_by_management
+          : retainedByManagement;
+
       onSaved({
         ...entry,
         ...body,
@@ -130,6 +140,7 @@ function JournalEditModalForm({
         expense_eur: Number(
           body.expense_eur ?? (entryType === "Ausgabe" ? numericAmount : 0)
         ),
+        retained_by_management: nextRetained,
       });
       onClose();
     } finally {
@@ -290,15 +301,27 @@ function JournalEditModalForm({
             />
           </label>
 
-          <label className="flex items-center gap-2 text-xs text-slate-300 md:col-span-2">
-            <input
-              type="checkbox"
-              checked={allocatable}
-              onChange={(e) => setAllocatable(e.target.checked)}
-              className="h-4 w-4 accent-amber-400"
-            />
-            <span>Umlagefähig auf Nebenkostenabrechnung</span>
-          </label>
+          <div className="space-y-2 md:col-span-2">
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={allocatable}
+                onChange={(e) => setAllocatable(e.target.checked)}
+                className="h-4 w-4 accent-amber-400"
+              />
+              <span>Umlagefähig auf Nebenkostenabrechnung</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-xs text-violet-200">
+              <input
+                type="checkbox"
+                checked={retainedByManagement}
+                onChange={(e) => setRetainedByManagement(e.target.checked)}
+                className="h-4 w-4 accent-violet-400"
+              />
+              <span>Durch Verwaltung einbehalten (Gegenrechnung, nicht im Cashflow)</span>
+            </label>
+          </div>
 
           {error && (
             <p className="rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs text-red-300 md:col-span-2">
@@ -354,7 +377,7 @@ export function JournalEditModal({
 
   return (
     <JournalEditModalForm
-      key={`${entry.id}-${entry.booking_date}-${entry.income_eur}-${entry.expense_eur}-${entry.status}`}
+      key={`${entry.id}-${entry.booking_date}-${entry.income_eur}-${entry.expense_eur}-${entry.status}-${entry.retained_by_management ? 1 : 0}`}
       entry={entry}
       onClose={onClose}
       onSaved={onSaved}

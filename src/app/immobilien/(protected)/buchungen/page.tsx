@@ -29,7 +29,7 @@ export default async function BuchungenPage() {
   const tableKey = rows
     .map(
       (r) =>
-        `${r.id}:${r.booking_date}:${r.doc_ref}:${r.status}:${r.receipt_path ?? ""}`
+        `${r.id}:${r.booking_date}:${r.doc_ref}:${r.status}:${r.retained_by_management ? 1 : 0}:${r.receipt_path ?? ""}`
     )
     .join("|");
 

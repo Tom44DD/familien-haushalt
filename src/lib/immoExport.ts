@@ -7,6 +7,7 @@ export interface ImmoJournalRow {
   category: string;
   entry_type: "income" | "expense";
   allocatable: boolean;
+  retained_by_management?: boolean;
   status: "paid" | "open";
   amount_cents: number;
   notes: string | null;
@@ -17,6 +18,8 @@ export interface ImmoJournalRow {
 
 export interface ImmoExportOptions {
   profile?: ImmoExportProfile;
+  includeRetained?: boolean;
+  retainedOnly?: boolean;
 }
 
 function escapeCsvField(value: string | number | boolean | null | undefined): string {
@@ -62,16 +65,28 @@ function resolveReceiptMissing(row: ImmoJournalRow): boolean {
 
 function resolveRowsForProfile(
   rows: ImmoJournalRow[],
-  profile: ImmoExportProfile
+  options: ImmoExportOptions
 ): ImmoJournalRow[] {
+  const profile: ImmoExportProfile = options.profile ?? "tax_advisor";
+
+  const scopedByRetention = rows.filter((row) => {
+    const retained = Boolean(row.retained_by_management);
+    if (options.retainedOnly) return retained;
+    if (profile === "tax_advisor" && !options.includeRetained) return !retained;
+    return true;
+  });
+
   if (profile === "utility_settlement") {
-    return rows.filter((row) => Boolean(row.allocatable));
+    return scopedByRetention.filter((row) => Boolean(row.allocatable));
   }
-  return rows;
+  return scopedByRetention;
 }
 
 function mapAccount(row: ImmoJournalRow): { account: string; contraAccount: string } {
   const cat = row.category.toLowerCase();
+  if (row.retained_by_management) {
+    return { account: "1590", contraAccount: "1370" };
+  }
   if (row.entry_type === "income") {
     if (cat.includes("neben") || cat.includes("nk") || cat.includes("umlage")) {
       return { account: "4125", contraAccount: "1200" };
@@ -98,7 +113,7 @@ export function buildImmoCsv(
   options: ImmoExportOptions = {}
 ): string {
   const profile: ImmoExportProfile = options.profile ?? "tax_advisor";
-  const scopedRows = resolveRowsForProfile(rows, profile);
+  const scopedRows = resolveRowsForProfile(rows, options);
 
   const headers = [
     "Exportprofil",
@@ -107,6 +122,7 @@ export function buildImmoCsv(
     "Typ",
     "Kategorie",
     "Umlagefaehig",
+    "Einbehalten_Verwaltung",
     "Status",
     "Belegpflicht",
     "Beleg_fehlt",
@@ -125,6 +141,7 @@ export function buildImmoCsv(
       escapeCsvField(row.entry_type === "income" ? "Einnahme" : "Ausgabe"),
       escapeCsvField(row.category),
       escapeCsvField(row.allocatable ? "Ja" : "Nein"),
+      escapeCsvField(row.retained_by_management ? "Ja" : "Nein"),
       escapeCsvField(row.status === "paid" ? "Bezahlt" : "Offen"),
       escapeCsvField(required ? "Ja" : "Nein"),
       escapeCsvField(missing ? "Ja" : "Nein"),
@@ -142,7 +159,7 @@ export function buildImmoDatevCsv(
   options: ImmoExportOptions = {}
 ): string {
   const profile: ImmoExportProfile = options.profile ?? "tax_advisor";
-  const scopedRows = resolveRowsForProfile(rows, profile);
+  const scopedRows = resolveRowsForProfile(rows, options);
 
   const headers = [
     "Umsatz (ohne Soll/Haben-Kz)",
@@ -153,6 +170,7 @@ export function buildImmoDatevCsv(
     "Belegdatum",
     "Belegfeld 1",
     "Buchungstext",
+    "Einbehalten_Verwaltung",
     "Belegpflicht",
     "Belegstatus",
     "Belegdatei",
@@ -170,6 +188,7 @@ export function buildImmoDatevCsv(
         : "NICHT_ERFORDERLICH";
     const text = [
       row.category,
+      row.retained_by_management ? "EINBEHALT_VERWALTUNG" : null,
       row.status === "open" ? "OFFEN" : null,
       row.notes?.trim() || null,
     ]
@@ -185,6 +204,7 @@ export function buildImmoDatevCsv(
       escapeCsvField(formatDatevDate(row.entry_date)),
       escapeCsvField((row.reference ?? "").slice(0, 36)),
       escapeCsvField(text.slice(0, 60)),
+      escapeCsvField(row.retained_by_management ? "1" : "0"),
       escapeCsvField(required ? "1" : "0"),
       escapeCsvField(receiptStatus),
       escapeCsvField(row.receipt_name ?? ""),

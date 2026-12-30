@@ -24,6 +24,25 @@ export interface ParsedJournalSplit {
   excludeFromMonthlyContribution?: boolean;
 }
 
+export interface JournalInsertPayload {
+  owner_user_id: string;
+  booking_date: string;
+  doc_ref: string;
+  entry_type: "Einnahme" | "Ausgabe";
+  category: string;
+  unit: string;
+  allocatable: boolean;
+  status: "Bezahlt" | "Offen";
+  income_eur: number;
+  expense_eur: number;
+  note: string;
+  receipt_path: string | null;
+  receipt_name: string | null;
+  receipt_mime: string | null;
+  receipt_size: number | null;
+  receipt_required: boolean;
+}
+
 const GERMAN_MONTHS: Record<string, string> = {
   januar: "01",
   jan: "01",
@@ -53,7 +72,10 @@ const GERMAN_MONTHS: Record<string, string> = {
 };
 
 function normalizeWhitespace(input: string): string {
-  return input.replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ");
+  return input
+    .replace(/\r\n/g, "\n")
+    .replace(/[|]+/g, " ")
+    .replace(/[ \t]+/g, " ");
 }
 
 function parseGermanMoney(raw: string): number | null {
@@ -102,6 +124,14 @@ function extractBookingDate(text: string): string | null {
 
 function extractAmountEur(text: string): number | null {
   const normalized = normalizeWhitespace(text);
+
+  const payoutMatch = normalized.match(
+    /Auszahlungsbetrag[^\n\r]{0,80}?(\d{1,3}(?:\.\d{3})*,\d{2})\s*(?:EUR|€)?/i
+  );
+  if (payoutMatch?.[1]) {
+    const parsed = parseGermanMoney(payoutMatch[1]);
+    if (parsed !== null) return parsed;
+  }
 
   const totalPatterns = [
     /(?:insgesamt|gesamtbetrag|endbetrag|rechnungsbetrag|zahlbetrag|zu\s+zahlen)[^\n\r]{0,80}?(\d{1,3}(?:\.\d{3})*,\d{2})\s*(?:EUR|€)/i,
@@ -284,19 +314,50 @@ export function parseReceiptHeuristics(text: string): ParsedReceiptDraft {
 }
 
 function moneyTokens(input: string): number[] {
-  return [...input.matchAll(/\b(\d{1,3}(?:\.\d{3})*,\d{2})\b/g)]
-    .map((m) => parseGermanMoney(m[1]))
+  return [
+    ...input.matchAll(
+      /(?<!\d)-?(\d{1,3}(?:\.\d{3})*,\d{2})(?=\s*(?:EUR|€)?(?:\s|$))/g
+    ),
+  ]
+    .map((m) => parseGermanMoney(m[1].replace(/^-/, "")))
     .filter((v): v is number => v !== null);
 }
 
 function extractMoneyAfterLabel(text: string, labelPattern: RegExp): number | null {
   const match = text.match(
     new RegExp(
-      `${labelPattern.source}[\\s\\S]{0,160}?(-?\\d{1,3}(?:\\.\\d{3})*,\\d{2})\\s*(?:EUR|€)?`,
+      `${labelPattern.source}[\\s\\S]{0,180}?(-?\\d{1,3}(?:\\.\\d{3})*,\\d{2})\\s*(?:EUR|€)?`,
       "i"
     )
   );
   return match?.[1] ? parseGermanMoney(match[1].replace(/^-/, "")) : null;
+}
+
+function extractAmountByKeywords(
+  normalized: string,
+  keywords: RegExp[]
+): number | null {
+  const lines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!keywords.some((re) => re.test(line))) continue;
+
+    const sameLineNums = moneyTokens(line);
+    if (sameLineNums.length > 0) {
+      return sameLineNums[sameLineNums.length - 1];
+    }
+
+    const windowText = [line, lines[i + 1] ?? "", lines[i + 2] ?? ""].join(" ");
+    const nums = moneyTokens(windowText);
+    if (nums.length > 0) {
+      return nums[nums.length - 1];
+    }
+  }
+  return null;
 }
 
 function extractSummaryRowNumbers(
@@ -315,7 +376,7 @@ function extractSummaryRowNumbers(
 
   const windowSlice = lines.slice(
     Math.max(0, anchorIdx - 1),
-    Math.min(lines.length, anchorIdx + 6)
+    Math.min(lines.length, anchorIdx + 3)
   );
   return moneyTokens(windowSlice.join(" "));
 }
@@ -344,42 +405,86 @@ export function extractLivingConceptsSplits(
     extractDocRefFromText(normalized, fileName, bookingDate) ??
     `ABR-${bookingDate.slice(0, 7)}`;
 
+  const isLegacyLayout = /ABR-2026-(08|09|10)\b/i.test(baseRef);
   const sumNums = extractSummaryRowNumbers(normalized, "Summe");
   const auskehrungNums = extractSummaryRowNumbers(normalized, "Auskehrung");
 
-  const auskehrungTotal =
-    auskehrungNums.length >= 2 ? auskehrungNums[auskehrungNums.length - 1] : null;
-  const auskehrungRent = auskehrungNums[0] ?? null;
-  const auskehrungNk = auskehrungNums.length >= 3 ? auskehrungNums[1] : null;
-
-  const kaltmiete = auskehrungRent ?? (sumNums.length >= 2 ? sumNums[0] : null);
-  const nk = auskehrungNk ?? (sumNums.length >= 2 ? sumNums[1] : null);
-
+  let kaltmiete: number | null = null;
+  let nk: number | null = null;
   let keller: number | null = null;
-  if (
-    auskehrungTotal !== null &&
-    kaltmiete !== null &&
-    nk !== null &&
-    auskehrungTotal > kaltmiete + nk + 0.05
-  ) {
-    const diff = Math.round((auskehrungTotal - (kaltmiete + nk)) * 100) / 100;
-    if (diff > 0 && diff < 300) {
-      keller = diff;
-    }
-  }
-
   let strom: number | null = null;
   let internet: number | null = null;
-  if (sumNums.length >= 5) {
-    const candidates = sumNums.slice(2, -1).filter((v) => v > 0);
-    if (candidates.length >= 2) {
-      strom = candidates[0];
-      internet = candidates[1];
+
+  if (isLegacyLayout) {
+    kaltmiete =
+      auskehrungNums[0] ??
+      extractAmountByKeywords(normalized, [/\bKaltmiete\b/i]) ??
+      (sumNums.length >= 2 ? sumNums[0] : null);
+    nk =
+      auskehrungNums.length >= 3
+        ? auskehrungNums[1]
+        : extractAmountByKeywords(normalized, [/\bNK-?\s*Vorauszahlung\b/i]) ??
+          (sumNums.length >= 2 ? sumNums[1] : null);
+
+    const heinMatch = normalized.match(
+      /\b3\s+Hein,\s*Ronny[\s\S]{0,80}?(\d{1,3}(?:\.\d{3})*,\d{2})/i
+    );
+    if (heinMatch?.[1]) {
+      keller = parseGermanMoney(heinMatch[1]);
+    }
+    if (keller !== null && keller < 5) {
+      keller = null;
+    }
+  } else {
+    const auskehrungRent = auskehrungNums[0] ?? null;
+    const auskehrungNk = auskehrungNums.length >= 3 ? auskehrungNums[1] : null;
+    const auskehrungTotal =
+      auskehrungNums.length >= 2
+        ? auskehrungNums[auskehrungNums.length - 1]
+        : null;
+
+    kaltmiete =
+      auskehrungRent ??
+      extractAmountByKeywords(normalized, [/\bKaltmiete\b/i]) ??
+      (sumNums.length >= 2 ? sumNums[0] : null);
+
+    nk =
+      auskehrungNk ??
+      extractAmountByKeywords(normalized, [/\bNK-?\s*Vorauszahlung\b/i]) ??
+      (sumNums.length >= 2 ? sumNums[1] : null);
+
+    if (/\bKeller\b/i.test(normalized) && /\bLutze\b/i.test(normalized)) {
+      keller = extractAmountByKeywords(normalized, [/\bLutze\b/i, /\bKeller\b/i]);
+    } else if (
+      auskehrungTotal !== null &&
+      kaltmiete !== null &&
+      nk !== null &&
+      auskehrungTotal > kaltmiete + nk + 0.05
+    ) {
+      const diff = Math.round((auskehrungTotal - (kaltmiete + nk)) * 100) / 100;
+      if (diff > 0 && diff < 300) {
+        keller = diff;
+      }
+    }
+
+    if (sumNums.length >= 5) {
+      const candidates = sumNums.slice(2, -1).filter((v) => v > 0);
+      if (candidates.length >= 2) {
+        strom = candidates[0];
+        internet = candidates[1];
+      }
     }
   }
 
-  const verw = extractMoneyAfterLabel(normalized, /Verwalterpauschale/);
-  const weg = extractMoneyAfterLabel(normalized, /Hausgeld\s+WEG/);
+  const verw =
+    extractMoneyAfterLabel(normalized, /Verwalterpauschale/) ??
+    extractAmountByKeywords(normalized, [/Verwalterpauschale/i]);
+  const weg =
+    extractMoneyAfterLabel(normalized, /Hausgeld\s+WEG/) ??
+    extractAmountByKeywords(normalized, [/Hausgeld\s+WEG/i]);
+  const puffer =
+    extractMoneyAfterLabel(normalized, /Puffer\s+für\s+Kleinstausgaben/) ??
+    extractAmountByKeywords(normalized, [/Puffer\s+für\s+Kleinstausgaben/i]);
 
   const splits: ParsedJournalSplit[] = [];
 
@@ -448,6 +553,20 @@ export function extractLivingConceptsSplits(
     });
   }
 
+  if (puffer !== null) {
+    splits.push({
+      entryType: "Ausgabe",
+      category: "Puffer / Rücklage",
+      unit: "WE 14 Gesamt",
+      docRef: `${baseRef}-PUFFER`,
+      amountEur: puffer,
+      allocatable: false,
+      status: "Bezahlt",
+      note: `Living Concepts (${bookingDate}) – [puffer] Puffer für Kleinstausgaben`,
+      excludeFromMonthlyContribution: true,
+    });
+  }
+
   if (internet !== null) {
     splits.push({
       entryType: "Einnahme",
@@ -477,6 +596,47 @@ export function extractLivingConceptsSplits(
   }
 
   return splits;
+}
+
+export function buildSplitInsertPayloads(params: {
+  ownerUserId: string;
+  bookingDate: string;
+  splits: ParsedJournalSplit[];
+  receipt?: {
+    path?: string | null;
+    name?: string | null;
+    mime?: string | null;
+    size?: number | null;
+  };
+}): JournalInsertPayload[] {
+  return params.splits.map((split, idx) => {
+    const isIncome = split.entryType === "Einnahme";
+    const amount = Math.round(Math.max(0, split.amountEur) * 100) / 100;
+    const hasPufferTag = /\[puffer\]/i.test(split.note);
+    const note =
+      split.excludeFromMonthlyContribution && !hasPufferTag
+        ? `${split.note} [puffer]`
+        : split.note;
+
+    return {
+      owner_user_id: params.ownerUserId,
+      booking_date: params.bookingDate,
+      doc_ref: split.docRef ?? `ABR-${params.bookingDate.slice(0, 7)}-${idx + 1}`,
+      entry_type: split.entryType,
+      category: split.category,
+      unit: split.unit || "WE 14 Gesamt",
+      allocatable: Boolean(split.allocatable),
+      status: split.status,
+      income_eur: isIncome ? amount : 0,
+      expense_eur: isIncome ? 0 : amount,
+      note,
+      receipt_path: params.receipt?.path ?? null,
+      receipt_name: params.receipt?.name ?? null,
+      receipt_mime: params.receipt?.mime ?? null,
+      receipt_size: params.receipt?.size ?? null,
+      receipt_required: !isIncome,
+    };
+  });
 }
 
 export async function extractReceiptDraftWithVision(params: {

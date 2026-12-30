@@ -22,6 +22,7 @@ export interface ImmoJournalRow {
   income_eur: number | string | null;
   expense_eur: number | string | null;
   allocatable: boolean | null;
+  retained_by_management?: boolean | null;
   status: "Bezahlt" | "Offen";
   note: string | null;
   receipt_path?: string | null;
@@ -40,6 +41,7 @@ interface JournalGroup {
   rows: ImmoJournalRow[];
   income: number;
   expense: number;
+  retainedIncome: number;
   net: number;
   hasAllocatable: boolean;
   openCount: number;
@@ -54,7 +56,8 @@ type FilterMode =
   | "Ausgabe"
   | "Offen"
   | "Belegpflicht"
-  | "OhneBeleg";
+  | "OhneBeleg"
+  | "Einbehalten";
 
 type ExportProfile = "tax_advisor" | "utility_settlement";
 
@@ -95,6 +98,10 @@ function isReceiptMissing(row: ImmoJournalRow): boolean {
   return isReceiptRequired(row) && !hasUploadedReceipt(row);
 }
 
+function isRetainedByManagement(row: ImmoJournalRow): boolean {
+  return Boolean(row.retained_by_management);
+}
+
 function deriveGroupKey(row: ImmoJournalRow): string {
   const ref = row.doc_ref.trim().toUpperCase();
   const unit = (row.unit ?? "WE 14 Gesamt").trim().toUpperCase();
@@ -105,7 +112,7 @@ function deriveGroupKey(row: ImmoJournalRow): string {
   }
 
   const suffixStripped = ref.replace(
-    /[-_\s]*(Z1|Z2|KELLER|WE14|MIETE|NK|VERW|WEG|PUFFER|STROM|INTERNET|GESAMT|\d+)$/i,
+    /[-_\s]*(Z1|Z2|KELLER|WE14|MIETE|NK|VERW|WEG|PUFFER|STROM|INTERNET|RET|GESAMT|\d+)$/i,
     ""
   );
   if (suffixStripped !== ref && suffixStripped.length >= 4) {
@@ -119,33 +126,51 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   const router = useRouter();
   const [rows, setRows] = useState<ImmoJournalRow[]>(initialRows);
   const [filter, setFilter] = useState<FilterMode>("ALL");
+  const [includeRetained, setIncludeRetained] = useState(false);
   const [exportProfile, setExportProfile] = useState<ExportProfile>("tax_advisor");
   const [query, setQuery] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [confirmGroupKey, setConfirmGroupKey] = useState<string | null>(null);
+  const [busyGroupKey, setBusyGroupKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [uploadTargetId, setUploadTargetId] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [editingEntry, setEditingEntry] = useState<EditableJournalEntry | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const missingReceiptStats = useMemo(() => {
+  const stats = useMemo(() => {
     const requiredRows = rows.filter((r) => isReceiptRequired(r));
     const missingRows = rows.filter((r) => isReceiptMissing(r));
     const missingExpenseSum = missingRows.reduce(
       (sum, r) => sum + toNum(r.expense_eur),
       0
     );
+    const retainedRows = rows.filter((r) => isRetainedByManagement(r));
+    const retainedSum = retainedRows.reduce(
+      (sum, r) => sum + toNum(r.income_eur),
+      0
+    );
     return {
       requiredCount: requiredRows.length,
       missingCount: missingRows.length,
       missingExpenseSum,
+      retainedCount: retainedRows.length,
+      retainedSum,
     };
   }, [rows]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return rows.filter((row) => {
+      const retained = isRetainedByManagement(row);
+
+      if (filter === "Einbehalten") {
+        if (!retained) return false;
+      } else if (!includeRetained && retained) {
+        return false;
+      }
+
       if (filter === "Einnahme" && row.entry_type !== "Einnahme") return false;
       if (filter === "Ausgabe" && row.entry_type !== "Ausgabe") return false;
       if (filter === "Offen" && row.status !== "Offen") return false;
@@ -161,7 +186,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         (row.receipt_name ?? "").toLowerCase().includes(q)
       );
     });
-  }, [rows, filter, exportProfile, query]);
+  }, [rows, filter, includeRetained, exportProfile, query]);
 
   const groups = useMemo<JournalGroup[]>(() => {
     const map = new Map<string, ImmoJournalRow[]>();
@@ -179,8 +204,12 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     return order.map((key) => {
       const groupRows = map.get(key)!;
       const isCollapsible = !key.startsWith("SINGLE::") && groupRows.length >= 2;
-      const income = groupRows.reduce((sum, r) => sum + toNum(r.income_eur), 0);
-      const expense = groupRows.reduce((sum, r) => sum + toNum(r.expense_eur), 0);
+      const cashflowRows = groupRows.filter((r) => !isRetainedByManagement(r));
+      const income = cashflowRows.reduce((sum, r) => sum + toNum(r.income_eur), 0);
+      const expense = cashflowRows.reduce((sum, r) => sum + toNum(r.expense_eur), 0);
+      const retainedIncome = groupRows
+        .filter((r) => isRetainedByManagement(r))
+        .reduce((sum, r) => sum + toNum(r.income_eur), 0);
       const hasAllocatable = groupRows.some((r) => Boolean(r.allocatable));
       const openCount = groupRows.filter((r) => r.status === "Offen").length;
       const missingReceiptCount = groupRows.filter((r) => isReceiptMissing(r)).length;
@@ -208,6 +237,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         rows: groupRows,
         income,
         expense,
+        retainedIncome,
         net: income - expense,
         hasAllocatable,
         openCount,
@@ -219,12 +249,17 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   }, [filtered]);
 
   const totals = useMemo(() => {
-    const income = filtered.reduce((sum, r) => sum + toNum(r.income_eur), 0);
-    const expense = filtered.reduce((sum, r) => sum + toNum(r.expense_eur), 0);
+    const cashflowRows = filtered.filter((r) => !isRetainedByManagement(r));
+    const income = cashflowRows.reduce((sum, r) => sum + toNum(r.income_eur), 0);
+    const expense = cashflowRows.reduce((sum, r) => sum + toNum(r.expense_eur), 0);
+    const retained = filtered
+      .filter((r) => isRetainedByManagement(r))
+      .reduce((sum, r) => sum + toNum(r.income_eur), 0);
     return {
       income,
       expense,
       net: income - expense,
+      retained,
       ownContribution: Math.max(0, expense - income),
     };
   }, [filtered]);
@@ -247,12 +282,15 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     if (filter === "OhneBeleg") {
       params.set("receiptMissing", "true");
     }
+    if (filter === "Einbehalten" || includeRetained) {
+      params.set("includeRetained", "true");
+    }
     if (query.trim()) {
       params.set("q", query.trim());
     }
     const qs = params.toString();
     return qs ? `/api/immo/journal/export?${qs}` : "/api/immo/journal/export";
-  }, [exportProfile, filter, query]);
+  }, [exportProfile, filter, includeRetained, query]);
 
   function toggleGroup(key: string) {
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -261,6 +299,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   function openEditModal(row: ImmoJournalRow) {
     setFeedback(null);
     setConfirmId(null);
+    setConfirmGroupKey(null);
     setEditingEntry({
       id: row.id,
       booking_date: row.booking_date,
@@ -293,6 +332,34 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       }
       setRows((prev) =>
         prev.map((r) => (r.id === row.id ? { ...r, status: nextStatus } : r))
+      );
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleToggleRetained(row: ImmoJournalRow) {
+    const nextRetained = !isRetainedByManagement(row);
+    setBusyId(row.id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/immo/journal/${encodeURIComponent(row.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ retained_by_management: nextRetained }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setFeedback(
+          body.error ?? `Einbehalt-Update fehlgeschlagen (${res.status}).`
+        );
+        return;
+      }
+      setRows((prev) =>
+        prev.map((r) =>
+          r.id === row.id ? { ...r, retained_by_management: nextRetained } : r
+        )
       );
       router.refresh();
     } finally {
@@ -355,6 +422,50 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       router.refresh();
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleDeleteGroup(group: JournalGroup) {
+    const ids = group.rows.map((r) => r.id);
+    if (ids.length === 0) return;
+
+    setBusyGroupKey(group.key);
+    setFeedback(null);
+
+    try {
+      const deletedIds = new Set<string>();
+      const failed: string[] = [];
+
+      for (const id of ids) {
+        const res = await fetch(`/api/immo/journal/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          failed.push(id);
+        } else {
+          deletedIds.add(id);
+        }
+      }
+
+      if (deletedIds.size > 0) {
+        setRows((prev) => prev.filter((r) => !deletedIds.has(r.id)));
+        router.refresh();
+      }
+
+      if (failed.length > 0) {
+        setFeedback(
+          `Abrechnung ${group.baseRef} nur teilweise gelöscht (${deletedIds.size}/${ids.length} Positionen entfernt). Bitte Reste prüfen.`
+        );
+      } else {
+        setConfirmGroupKey(null);
+        setExpandedGroups((prev) => {
+          const next = { ...prev };
+          delete next[group.key];
+          return next;
+        });
+      }
+    } finally {
+      setBusyGroupKey(null);
     }
   }
 
@@ -470,11 +581,12 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       row.entry_type === "Einnahme"
         ? toNum(row.income_eur)
         : toNum(row.expense_eur);
-    const isBusy = busyId === row.id;
+    const isBusy = busyId === row.id || busyGroupKey !== null;
     const isConfirming = confirmId === row.id;
     const hasReceipt = hasUploadedReceipt(row);
     const required = isReceiptRequired(row);
     const missing = isReceiptMissing(row);
+    const retained = isRetainedByManagement(row);
 
     return (
       <tr
@@ -540,6 +652,19 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
             <button
               type="button"
               disabled={isBusy}
+              onClick={() => void handleToggleRetained(row)}
+              title="Einbehalt durch Verwaltung umschalten"
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
+                retained
+                  ? "border-violet-400/45 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25"
+                  : "border-slate-700 bg-slate-800/70 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {retained ? "einbehalten" : "ausgezahlt"}
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
               onClick={() => void handleToggleReceiptRequired(row)}
               title="Belegpflicht umschalten"
               className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
@@ -555,7 +680,11 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         <td className="px-3 py-3 text-slate-400">{row.unit ?? "WE 14 Gesamt"}</td>
         <td
           className={`px-3 py-3 text-right font-semibold whitespace-nowrap ${
-            row.entry_type === "Einnahme" ? "text-emerald-400" : "text-red-400"
+            retained
+              ? "text-violet-300"
+              : row.entry_type === "Einnahme"
+                ? "text-emerald-400"
+                : "text-red-400"
           }`}
         >
           {row.entry_type === "Einnahme" ? "+" : "-"}
@@ -591,7 +720,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                 onClick={() => void handleDelete(row.id)}
                 className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
               >
-                {isBusy ? "Löscht…" : "Wirklich löschen"}
+                {busyId === row.id ? "Löscht…" : "Wirklich löschen"}
               </button>
               <button
                 type="button"
@@ -623,7 +752,10 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => setConfirmId(row.id)}
+                onClick={() => {
+                  setConfirmGroupKey(null);
+                  setConfirmId(row.id);
+                }}
                 aria-label={`Buchung ${row.doc_ref} löschen`}
                 className="rounded-lg border border-red-500/35 px-2.5 py-1 text-xs font-medium text-red-300 transition hover:bg-red-950/60 disabled:opacity-50"
               >
@@ -654,8 +786,9 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
               ["Einnahme", "Einnahmen"],
               ["Ausgabe", "Ausgaben"],
               ["Offen", "Offen"],
-              ["Belegpflicht", `Belegpflicht (${missingReceiptStats.requiredCount})`],
-              ["OhneBeleg", `Ohne Beleg (${missingReceiptStats.missingCount})`],
+              ["Belegpflicht", `Belegpflicht (${stats.requiredCount})`],
+              ["OhneBeleg", `Ohne Beleg (${stats.missingCount})`],
+              ["Einbehalten", `Einbehalten (${stats.retainedCount})`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -674,6 +807,16 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-violet-400/35 bg-violet-950/25 px-3 py-1.5 text-xs font-medium text-violet-200">
+            <input
+              type="checkbox"
+              checked={includeRetained || filter === "Einbehalten"}
+              disabled={filter === "Einbehalten"}
+              onChange={(e) => setIncludeRetained(e.target.checked)}
+              className="rounded border-violet-400/50 bg-[#111622] text-violet-400 focus:ring-violet-400"
+            />
+            Einbehalte einblenden
+          </label>
           <input
             type="search"
             value={query}
@@ -711,11 +854,11 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         </div>
       </div>
 
-      {missingReceiptStats.missingCount > 0 && (
+      {stats.missingCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/35 bg-rose-950/30 px-4 py-2.5 text-xs text-rose-200">
           <span>
-            <strong>{missingReceiptStats.missingCount}</strong> belegpflichtige Buchungen ohne Beleg (Ausgaben:{" "}
-            <strong className="tabular-nums">{eur.format(missingReceiptStats.missingExpenseSum)}</strong>)
+            <strong>{stats.missingCount}</strong> belegpflichtige Buchungen ohne Beleg (Ausgaben:{" "}
+            <strong className="tabular-nums">{eur.format(stats.missingExpenseSum)}</strong>)
           </span>
           {filter !== "OhneBeleg" && (
             <button
@@ -735,9 +878,9 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className={`grid gap-3 ${stats.retainedCount > 0 ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
         <div className="rounded-2xl border border-[#242E42] bg-[#111622] px-4 py-3 text-sm tabular-nums">
-          <div className="text-xs text-slate-400">Einnahmen</div>
+          <div className="text-xs text-slate-400">Einnahmen (Cashflow)</div>
           <div className="mt-0.5 font-semibold text-emerald-400">{eur.format(totals.income)}</div>
         </div>
         <div className="rounded-2xl border border-[#242E42] bg-[#111622] px-4 py-3 text-sm tabular-nums">
@@ -745,7 +888,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
           <div className="mt-0.5 font-semibold text-red-400">{eur.format(totals.expense)}</div>
         </div>
         <div className="rounded-2xl border border-[#242E42] bg-[#111622] px-4 py-3 text-sm tabular-nums">
-          <div className="text-xs text-slate-400">Saldo</div>
+          <div className="text-xs text-slate-400">Saldo (Cashflow)</div>
           <div
             className={`mt-0.5 font-semibold ${
               totals.net >= 0 ? "text-emerald-400" : "text-red-400"
@@ -754,6 +897,14 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
             {eur.format(totals.net)}
           </div>
         </div>
+        {stats.retainedCount > 0 && (
+          <div className="rounded-2xl border border-violet-400/40 bg-[#171324] px-4 py-3 text-sm tabular-nums">
+            <div className="text-xs text-violet-300">Einbehalten (Gegenrechnung)</div>
+            <div className="mt-0.5 font-semibold text-violet-200">
+              {eur.format(totals.retained)}
+            </div>
+          </div>
+        )}
         <div className="rounded-2xl border border-amber-400/50 bg-[#1A1811] px-4 py-3 text-sm tabular-nums">
           <div className="text-xs text-amber-300">Eigenbeitrag</div>
           <div className="mt-0.5 font-semibold text-amber-200">
@@ -792,8 +943,16 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                     group={group}
                     isExpanded={isExpanded}
                     busyId={busyId}
+                    isBusyGroup={busyGroupKey === group.key}
+                    isConfirmingGroup={confirmGroupKey === group.key}
                     onToggle={() => toggleGroup(group.key)}
                     onOpenReceipt={handleOpenReceipt}
+                    onRequestDeleteGroup={() => {
+                      setConfirmId(null);
+                      setConfirmGroupKey(group.key);
+                    }}
+                    onConfirmDeleteGroup={() => void handleDeleteGroup(group)}
+                    onCancelDeleteGroup={() => setConfirmGroupKey(null)}
                     renderChild={(row) => renderSingleRow(row, true)}
                   />
                 );
@@ -852,15 +1011,25 @@ function FragmentGroupRows({
   group,
   isExpanded,
   busyId,
+  isBusyGroup,
+  isConfirmingGroup,
   onToggle,
   onOpenReceipt,
+  onRequestDeleteGroup,
+  onConfirmDeleteGroup,
+  onCancelDeleteGroup,
   renderChild,
 }: {
   group: JournalGroup;
   isExpanded: boolean;
   busyId: string | null;
+  isBusyGroup: boolean;
+  isConfirmingGroup: boolean;
   onToggle: () => void;
   onOpenReceipt: (row: ImmoJournalRow) => Promise<void>;
+  onRequestDeleteGroup: () => void;
+  onConfirmDeleteGroup: () => void;
+  onCancelDeleteGroup: () => void;
   renderChild: (row: ImmoJournalRow) => ReactNode;
 }) {
   return (
@@ -885,6 +1054,11 @@ function FragmentGroupRows({
             <span>·</span>
             <span className="text-emerald-400">+{eur.format(group.income)}</span>
             <span className="text-red-400">-{eur.format(group.expense)}</span>
+            {group.retainedIncome > 0 && (
+              <span className="rounded-full border border-violet-400/40 bg-violet-400/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200">
+                {eur.format(group.retainedIncome)} einbehalten
+              </span>
+            )}
             {group.missingReceiptCount > 0 && (
               <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
                 {group.missingReceiptCount} ohne Beleg
@@ -893,7 +1067,7 @@ function FragmentGroupRows({
             {group.primaryReceiptRow && (
               <button
                 type="button"
-                disabled={busyId === group.primaryReceiptRow.id}
+                disabled={busyId === group.primaryReceiptRow.id || isBusyGroup}
                 onClick={() => void onOpenReceipt(group.primaryReceiptRow!)}
                 className="font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
               >
@@ -933,13 +1107,46 @@ function FragmentGroupRows({
           </span>
         </td>
         <td className="sticky right-0 bg-[#141B2B] px-3 py-3 text-right whitespace-nowrap shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.65)] group-hover:bg-[#1B2438]">
-          <button
-            type="button"
-            onClick={onToggle}
-            className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-2.5 py-1 text-xs font-medium text-amber-200 transition hover:bg-amber-400/20"
-          >
-            {isExpanded ? "Einklappen" : "Details"}
-          </button>
+          {isConfirmingGroup ? (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isBusyGroup}
+                onClick={onConfirmDeleteGroup}
+                className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {isBusyGroup ? "Löscht…" : `Alle ${group.rows.length} löschen`}
+              </button>
+              <button
+                type="button"
+                disabled={isBusyGroup}
+                onClick={onCancelDeleteGroup}
+                className="rounded-lg border border-[#242E42] px-2 py-1 text-xs text-slate-300 hover:bg-[#171E2E]"
+              >
+                Abbruch
+              </button>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isBusyGroup}
+                onClick={onToggle}
+                className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-2.5 py-1 text-xs font-medium text-amber-200 transition hover:bg-amber-400/20 disabled:opacity-50"
+              >
+                {isExpanded ? "Einklappen" : "Details"}
+              </button>
+              <button
+                type="button"
+                disabled={isBusyGroup}
+                onClick={onRequestDeleteGroup}
+                aria-label={`Abrechnung ${group.baseRef} komplett löschen`}
+                className="rounded-lg border border-red-500/35 px-2.5 py-1 text-xs font-medium text-red-300 transition hover:bg-red-950/60 disabled:opacity-50"
+              >
+                Abrechnung löschen
+              </button>
+            </div>
+          )}
         </td>
       </tr>
       {isExpanded && group.rows.map((row) => renderChild(row))}
