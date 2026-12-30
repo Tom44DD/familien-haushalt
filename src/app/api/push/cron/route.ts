@@ -49,6 +49,15 @@ type PendingCounts = {
   source: "normalized_tables" | "none";
 };
 
+function getBerlinDateKey(date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
 function countFromStatusLists(
   tasks: Array<{ status?: string | null }>,
   redemptions: Array<{ status?: string | null }>
@@ -81,20 +90,30 @@ function countFromStatusLists(
   };
 }
 
-async function getPendingCounts(
+async function isStreakPaused(
   supabase: SupabaseClient,
-  householdId: string
+  householdId: string,
+  todayKey: string
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("household_state")
+    .select("streak_paused, streak_paused_until")
+    .eq("id", householdId)
+    .maybeSingle();
+
+  if (error || !data) return false;
+  if (!data.streak_paused) return false;
+  if (!data.streak_paused_until) return true;
+  return String(data.streak_paused_until).slice(0, 10) >= todayKey;
+}
+
+async function getPendingCounts(
+  supabase: SupabaseClient
 ): Promise<PendingCounts> {
   const [choreRes, householdTasksRes, redemptionsRes] = await Promise.all([
-    supabase.from("chore_tasks").select("status").eq("household_id", householdId),
-    supabase
-      .from("household_tasks")
-      .select("status")
-      .eq("household_id", householdId),
-    supabase
-      .from("reward_redemptions")
-      .select("status")
-      .eq("household_id", householdId),
+    supabase.from("chore_tasks").select("status"),
+    supabase.from("household_tasks").select("status"),
+    supabase.from("reward_redemptions").select("status"),
   ]);
 
   const allFailed =
@@ -116,6 +135,19 @@ async function getPendingCounts(
     ...countFromStatusLists(tasks, redemptions),
     source: "normalized_tables",
   };
+}
+
+async function tryAcquireDispatchLock(
+  supabase: SupabaseClient,
+  key: string
+): Promise<{ acquired: boolean; error?: string }> {
+  const { error } = await supabase
+    .from("push_dispatch_log")
+    .insert({ key, created_at: new Date().toISOString() });
+
+  if (!error) return { acquired: true };
+  if (error.code === "23505") return { acquired: false };
+  return { acquired: false, error: error.message };
 }
 
 export async function GET(req: Request) {
@@ -140,12 +172,30 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const mode = (url.searchParams.get("mode") ?? "digest").trim();
   const householdId = (url.searchParams.get("householdId") ?? "default").trim();
+  const force = url.searchParams.get("force") === "1";
+  const todayKey = getBerlinDateKey();
 
   const supabase = createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  const counts = await getPendingCounts(supabase, householdId);
+  if (mode !== "parent_pending") {
+    const paused = await isStreakPaused(supabase, householdId, todayKey);
+    if (paused) {
+      return NextResponse.json({
+        ok: true,
+        mode,
+        householdId,
+        subscriptionsFound: 0,
+        sent: 0,
+        cleaned: 0,
+        failed: 0,
+        skipped: "streak_paused",
+      });
+    }
+  }
+
+  const counts = await getPendingCounts(supabase);
 
   if (counts.source === "none") {
     return NextResponse.json({
@@ -193,18 +243,42 @@ export async function GET(req: Request) {
     });
   }
 
+  const dispatchKey = `cron:${mode}:${householdId}:${todayKey}`;
+  if (!force) {
+    const lock = await tryAcquireDispatchLock(supabase, dispatchKey);
+    if (lock.error) {
+      return NextResponse.json({ error: lock.error }, { status: 500 });
+    }
+    if (!lock.acquired) {
+      return NextResponse.json({
+        ok: true,
+        mode,
+        householdId,
+        subscriptionsFound: 0,
+        sent: 0,
+        cleaned: 0,
+        failed: 0,
+        skipped: "deduplicated",
+        dispatchKey,
+        counts,
+      });
+    }
+  }
+
   const payload =
     mode === "parent_pending"
       ? {
           title: "Haushalt – Freigaben prüfen",
           body: `${counts.pendingApprovals} erledigte Aufgabe(n) oder Wunsch/Wünsche warten auf Bestätigung.`,
           tag: "cron-parent-pending",
+          renotify: true,
           url: "/",
         }
       : {
           title: "Tages-Check Haushalt",
           body: `${counts.openTasks} offene Aufgabe(n) und ${counts.pendingApprovals} Freigabe(n) im Haushalt.`,
           tag: "cron-daily-digest",
+          renotify: true,
           url: "/",
         };
 
@@ -292,6 +366,7 @@ export async function GET(req: Request) {
     ok: true,
     mode,
     householdId,
+    dispatchKey,
     subscriptionsFound: (subs ?? []).length,
     sent,
     cleaned: deleteError ? 0 : staleIds.length,
