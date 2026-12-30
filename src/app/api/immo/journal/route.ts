@@ -13,7 +13,15 @@ const CreateImmoEntrySchema = z.object({
   allocatable: z.boolean().default(false),
   status: z.enum(["Bezahlt", "Offen"]).default("Offen"),
   note: z.string().max(500).optional(),
+  receiptRequired: z.boolean().optional(),
+  receiptMissing: z.boolean().optional(),
 });
+
+function isCapexCategory(category: string): boolean {
+  return /capex|renov|sanier|anschaff|notar|grundbuch|makler|grunderwerb/i.test(
+    category
+  );
+}
 
 export async function GET() {
   const session = await getVerifiedImmoSession();
@@ -55,10 +63,42 @@ export async function POST(req: Request) {
   const d = parsed.data;
   const supabase = getSupabaseServer();
 
-  const { data, error } = await supabase
+  const effectiveReceiptRequired =
+    d.receiptRequired ?? (d.entryType === "Ausgabe" || isCapexCategory(d.category));
+  const effectiveReceiptMissing = d.receiptMissing ?? effectiveReceiptRequired;
+
+  const insertPayload: Record<string, unknown> = {
+    owner_user_id: session.userId,
+    booking_date: d.bookingDate,
+    doc_ref: d.docRef.trim(),
+    entry_type: d.entryType,
+    category: d.category.trim(),
+    unit: d.unit.trim(),
+    income_eur: d.entryType === "Einnahme" ? d.amountEur : 0,
+    expense_eur: d.entryType === "Ausgabe" ? d.amountEur : 0,
+    allocatable: d.allocatable,
+    status: d.status,
+    note: d.note?.trim() ? d.note.trim() : null,
+  };
+
+  if (d.receiptRequired !== undefined || d.receiptMissing !== undefined) {
+    insertPayload.receipt_required = effectiveReceiptRequired;
+    insertPayload.receipt_missing = effectiveReceiptMissing;
+  }
+
+  let { data, error } = await supabase
     .schema("immo")
     .from("journal_entries")
-    .insert({
+    .insert(insertPayload)
+    .select()
+    .single();
+
+  if (
+    error &&
+    (error.code === "42703" ||
+      /receipt_required|receipt_missing/i.test(error.message ?? ""))
+  ) {
+    const fallbackPayload = {
       owner_user_id: session.userId,
       booking_date: d.bookingDate,
       doc_ref: d.docRef.trim(),
@@ -70,9 +110,16 @@ export async function POST(req: Request) {
       allocatable: d.allocatable,
       status: d.status,
       note: d.note?.trim() ? d.note.trim() : null,
-    })
-    .select()
-    .single();
+    };
+    const retry = await supabase
+      .schema("immo")
+      .from("journal_entries")
+      .insert(fallbackPayload)
+      .select()
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

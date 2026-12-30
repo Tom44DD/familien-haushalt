@@ -13,6 +13,8 @@ const PatchImmoEntrySchema = z.object({
   allocatable: z.boolean().optional(),
   status: z.enum(["Bezahlt", "Offen"]).optional(),
   note: z.string().max(500).nullable().optional(),
+  receiptRequired: z.boolean().optional(),
+  receiptMissing: z.boolean().optional(),
 });
 
 export async function PATCH(
@@ -79,6 +81,8 @@ export async function PATCH(
   if (d.note !== undefined) {
     updatePayload.note = d.note && d.note.trim() ? d.note.trim() : null;
   }
+  if (d.receiptRequired !== undefined) updatePayload.receipt_required = d.receiptRequired;
+  if (d.receiptMissing !== undefined) updatePayload.receipt_missing = d.receiptMissing;
 
   const { data, error } = await supabase
     .schema("immo")
@@ -90,6 +94,15 @@ export async function PATCH(
     .single();
 
   if (error) {
+    if (
+      error.code === "42703" ||
+      /receipt_required|receipt_missing/i.test(error.message ?? "")
+    ) {
+      return NextResponse.json(
+        { error: "Spalten receipt_required / receipt_missing fehlen in immo.journal_entries." },
+        { status: 400 }
+      );
+    }
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 

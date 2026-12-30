@@ -1,106 +1,164 @@
-export type ImmoJournalRow = {
+export interface ImmoJournalRow {
   id: string;
   entry_date: string;
   reference: string | null;
   category: string;
   entry_type: "income" | "expense";
   allocatable: boolean;
-  status: "open" | "paid";
+  status: "paid" | "open";
   amount_cents: number;
   notes: string | null;
-  receipt_name?: string | null;
-};
-
-const DATEV_ACCOUNT_MAP: Record<string, { account: string; bu?: string }> = {
-  "WG-Auszahlung": { account: "4110" },
-  "Grundbuch Grundschuld": { account: "2120" },
-  "Notar Kauf": { account: "2120" },
-  "Notar Grundschuld": { account: "2120" },
-  Sonstiges: { account: "4990" },
-};
-
-const CONTRA_ACCOUNT = "1200"; // Bank / Verrechnungskonto (vorher mit Steuerberater abgleichen)
+  receipt_name: string | null;
+  receipt_required?: boolean;
+  receipt_missing?: boolean;
+}
 
 function escapeCsvField(value: string | number | boolean | null | undefined): string {
   const raw = value === null || value === undefined ? "" : String(value);
-  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  return `"${neutralized.replaceAll('"', '""')}"`;
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[;"\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
 }
 
-function formatEurComma(amountCents: number): string {
-  return (amountCents / 100).toFixed(2).replace(".", ",");
+function formatEuroFromCents(cents: number): string {
+  return (cents / 100).toFixed(2).replace(".", ",");
 }
 
-function formatDatevDate(isoDate: string): string {
-  // YYYY-MM-DD -> TTMM
-  const parts = isoDate.split("-");
-  if (parts.length !== 3) return "0101";
-  return `${parts[2]}${parts[1]}`;
+function formatGermanDate(iso: string): string {
+  const m = iso.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  return `${m[3]}.${m[2]}.${m[1]}`;
+}
+
+function formatDatevDate(iso: string): string {
+  const m = iso.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  return `${m[3]}${m[2]}`;
+}
+
+function resolveReceiptRequired(row: ImmoJournalRow): boolean {
+  if (typeof row.receipt_required === "boolean") return row.receipt_required;
+  if (row.entry_type === "expense") return true;
+  return /capex|renov|sanier|anschaff|notar|grundbuch|makler|grunderwerb/i.test(
+    row.category
+  );
+}
+
+function resolveReceiptMissing(row: ImmoJournalRow): boolean {
+  const hasReceipt = Boolean(row.receipt_name && row.receipt_name.trim());
+  if (typeof row.receipt_missing === "boolean") {
+    return row.receipt_missing && !hasReceipt;
+  }
+  return resolveReceiptRequired(row) && !hasReceipt;
+}
+
+function mapAccount(row: ImmoJournalRow): { account: string; contraAccount: string } {
+  const cat = row.category.toLowerCase();
+  if (row.entry_type === "income") {
+    if (cat.includes("neben") || cat.includes("nk") || cat.includes("umlage")) {
+      return { account: "4125", contraAccount: "1200" };
+    }
+    return { account: "4120", contraAccount: "1200" };
+  }
+  if (cat.includes("zins") || cat.includes("darlehen")) {
+    return { account: "2150", contraAccount: "1200" };
+  }
+  if (cat.includes("verwalt") || cat.includes("weg")) {
+    return { account: "6300", contraAccount: "1200" };
+  }
+  if (cat.includes("strom") || cat.includes("gas") || cat.includes("heiz")) {
+    return { account: "6310", contraAccount: "1200" };
+  }
+  if (cat.includes("renov") || cat.includes("capex") || cat.includes("instand")) {
+    return { account: "4855", contraAccount: "1200" };
+  }
+  return { account: "6800", contraAccount: "1200" };
 }
 
 export function buildImmoCsv(rows: ImmoJournalRow[]): string {
-  const header = [
-    "datum",
-    "beleg",
-    "kategorie",
-    "typ",
-    "umlagefaehig",
-    "status",
-    "betrag_eur",
-    "belegdatei",
-    "notiz",
-  ].join(";");
+  const headers = [
+    "Datum",
+    "Belegnr",
+    "Typ",
+    "Kategorie",
+    "Umlagefaehig",
+    "Status",
+    "Belegpflicht",
+    "Beleg_fehlt",
+    "Betrag_EUR",
+    "Belegdatei",
+    "Notiz",
+  ];
 
-  const lines = rows.map((row) =>
-    [
-      escapeCsvField(row.entry_date),
+  const lines = rows.map((row) => {
+    const required = resolveReceiptRequired(row);
+    const missing = resolveReceiptMissing(row);
+    return [
+      escapeCsvField(formatGermanDate(row.entry_date)),
       escapeCsvField(row.reference ?? ""),
-      escapeCsvField(row.category),
       escapeCsvField(row.entry_type === "income" ? "Einnahme" : "Ausgabe"),
+      escapeCsvField(row.category),
       escapeCsvField(row.allocatable ? "Ja" : "Nein"),
       escapeCsvField(row.status === "paid" ? "Bezahlt" : "Offen"),
-      escapeCsvField(formatEurComma(row.amount_cents)),
+      escapeCsvField(required ? "Ja" : "Nein"),
+      escapeCsvField(missing ? "Ja" : "Nein"),
+      escapeCsvField(formatEuroFromCents(row.amount_cents)),
       escapeCsvField(row.receipt_name ?? ""),
       escapeCsvField(row.notes ?? ""),
-    ].join(";")
-  );
+    ].join(";");
+  });
 
-  return `\uFEFF${[header, ...lines].join("\r\n")}`;
+  return `\uFEFF${[headers.join(";"), ...lines].join("\r\n")}`;
 }
 
 export function buildImmoDatevCsv(rows: ImmoJournalRow[]): string {
-  const header = [
+  const headers = [
     "Umsatz (ohne Soll/Haben-Kz)",
     "Soll/Haben-Kennzeichen",
     "WKZ Umsatz",
     "Konto",
     "Gegenkonto (ohne BU-Schluessel)",
-    "BU-Schluessel",
     "Belegdatum",
     "Belegfeld 1",
     "Buchungstext",
-  ].join(";");
+    "Belegpflicht",
+    "Belegstatus",
+    "Belegdatei",
+  ];
 
   const lines = rows.map((row) => {
-    const absCents = Math.abs(row.amount_cents);
-    const isDebit = row.entry_type === "expense" || row.amount_cents < 0;
-    const mapping = DATEV_ACCOUNT_MAP[row.category] ?? { account: "4990" };
-    const text = [row.category, row.reference, row.status === "open" ? "OFFEN" : ""]
+    const { account, contraAccount } = mapAccount(row);
+    const required = resolveReceiptRequired(row);
+    const missing = resolveReceiptMissing(row);
+    const receiptStatus = missing
+      ? "FEHLT"
+      : row.receipt_name
+        ? "VORHANDEN"
+        : "NICHT_ERFORDERLICH";
+    const text = [
+      row.category,
+      row.status === "open" ? "OFFEN" : null,
+      row.notes?.trim() || null,
+    ]
       .filter(Boolean)
-      .join(" · ");
+      .join(" | ");
 
     return [
-      escapeCsvField(formatEurComma(absCents)),
-      escapeCsvField(isDebit ? "S" : "H"),
+      escapeCsvField(formatEuroFromCents(row.amount_cents)),
+      escapeCsvField(row.entry_type === "income" ? "H" : "S"),
       escapeCsvField("EUR"),
-      escapeCsvField(mapping.account),
-      escapeCsvField(CONTRA_ACCOUNT),
-      escapeCsvField(mapping.bu ?? ""),
+      escapeCsvField(account),
+      escapeCsvField(contraAccount),
       escapeCsvField(formatDatevDate(row.entry_date)),
-      escapeCsvField((row.reference ?? row.id).slice(0, 36)),
+      escapeCsvField((row.reference ?? "").slice(0, 36)),
       escapeCsvField(text.slice(0, 60)),
+      escapeCsvField(required ? "1" : "0"),
+      escapeCsvField(receiptStatus),
+      escapeCsvField(row.receipt_name ?? ""),
     ].join(";");
   });
 
-  return `\uFEFF${[header, ...lines].join("\r\n")}`;
+  return `\uFEFF${[headers.join(";"), ...lines].join("\r\n")}`;
 }

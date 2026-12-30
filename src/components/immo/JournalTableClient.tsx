@@ -28,6 +28,8 @@ export interface ImmoJournalRow {
   receipt_name?: string | null;
   receipt_mime?: string | null;
   receipt_size?: number | null;
+  receipt_required?: boolean | null;
+  receipt_missing?: boolean | null;
 }
 
 interface JournalGroup {
@@ -41,9 +43,18 @@ interface JournalGroup {
   net: number;
   hasAllocatable: boolean;
   openCount: number;
+  missingReceiptCount: number;
   primaryReceiptRow: ImmoJournalRow | null;
   isCollapsible: boolean;
 }
+
+type FilterMode =
+  | "ALL"
+  | "Einnahme"
+  | "Ausgabe"
+  | "Offen"
+  | "Belegpflicht"
+  | "OhneBeleg";
 
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 const deDate = new Intl.DateTimeFormat("de-DE", {
@@ -58,6 +69,28 @@ function formatGermanDate(iso: string): string {
   const m = iso.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return iso;
   return deDate.format(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+}
+
+function isCapexCategory(category: string): boolean {
+  return /capex|renov|sanier|anschaff|notar|grundbuch|makler|grunderwerb/i.test(
+    category
+  );
+}
+
+function isReceiptRequired(row: ImmoJournalRow): boolean {
+  if (typeof row.receipt_required === "boolean") return row.receipt_required;
+  return row.entry_type === "Ausgabe" || isCapexCategory(row.category);
+}
+
+function hasUploadedReceipt(row: ImmoJournalRow): boolean {
+  return Boolean(row.receipt_path || row.receipt_name);
+}
+
+function isReceiptMissing(row: ImmoJournalRow): boolean {
+  if (typeof row.receipt_missing === "boolean") {
+    return row.receipt_missing && !hasUploadedReceipt(row);
+  }
+  return isReceiptRequired(row) && !hasUploadedReceipt(row);
 }
 
 function deriveGroupKey(row: ImmoJournalRow): string {
@@ -83,7 +116,7 @@ function deriveGroupKey(row: ImmoJournalRow): string {
 export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRow[] }) {
   const router = useRouter();
   const [rows, setRows] = useState<ImmoJournalRow[]>(initialRows);
-  const [filter, setFilter] = useState<"ALL" | "Einnahme" | "Ausgabe" | "Offen">("ALL");
+  const [filter, setFilter] = useState<FilterMode>("ALL");
   const [query, setQuery] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -93,12 +126,28 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   const [editingEntry, setEditingEntry] = useState<EditableJournalEntry | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const missingReceiptStats = useMemo(() => {
+    const requiredRows = rows.filter((r) => isReceiptRequired(r));
+    const missingRows = rows.filter((r) => isReceiptMissing(r));
+    const missingExpenseSum = missingRows.reduce(
+      (sum, r) => sum + toNum(r.expense_eur),
+      0
+    );
+    return {
+      requiredCount: requiredRows.length,
+      missingCount: missingRows.length,
+      missingExpenseSum,
+    };
+  }, [rows]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return rows.filter((row) => {
       if (filter === "Einnahme" && row.entry_type !== "Einnahme") return false;
       if (filter === "Ausgabe" && row.entry_type !== "Ausgabe") return false;
       if (filter === "Offen" && row.status !== "Offen") return false;
+      if (filter === "Belegpflicht" && !isReceiptRequired(row)) return false;
+      if (filter === "OhneBeleg" && !isReceiptMissing(row)) return false;
       if (!q) return true;
       return (
         row.doc_ref.toLowerCase().includes(q) ||
@@ -130,8 +179,9 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       const expense = groupRows.reduce((sum, r) => sum + toNum(r.expense_eur), 0);
       const hasAllocatable = groupRows.some((r) => Boolean(r.allocatable));
       const openCount = groupRows.filter((r) => r.status === "Offen").length;
+      const missingReceiptCount = groupRows.filter((r) => isReceiptMissing(r)).length;
       const primaryReceiptRow =
-        groupRows.find((r) => Boolean(r.receipt_path || r.receipt_name)) ?? null;
+        groupRows.find((r) => hasUploadedReceipt(r)) ?? null;
 
       const uniqueUnits = Array.from(
         new Set(groupRows.map((r) => r.unit ?? "WE 14 Gesamt"))
@@ -157,6 +207,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         net: income - expense,
         hasAllocatable,
         openCount,
+        missingReceiptCount,
         primaryReceiptRow,
         isCollapsible,
       };
@@ -181,6 +232,12 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     }
     if (filter === "Offen") {
       params.set("status", "Offen");
+    }
+    if (filter === "Belegpflicht") {
+      params.set("receiptRequired", "true");
+    }
+    if (filter === "OhneBeleg") {
+      params.set("receiptMissing", "true");
     }
     if (query.trim()) {
       params.set("q", query.trim());
@@ -228,6 +285,44 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       }
       setRows((prev) =>
         prev.map((r) => (r.id === row.id ? { ...r, status: nextStatus } : r))
+      );
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleToggleReceiptRequired(row: ImmoJournalRow) {
+    const nextRequired = !isReceiptRequired(row);
+    const nextMissing = nextRequired && !hasUploadedReceipt(row);
+    setBusyId(row.id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/immo/entries/${encodeURIComponent(row.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          receiptRequired: nextRequired,
+          receiptMissing: nextMissing,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setFeedback(
+          body.error ?? `Belegpflicht-Update fehlgeschlagen (${res.status}).`
+        );
+        return;
+      }
+      setRows((prev) =>
+        prev.map((r) =>
+          r.id === row.id
+            ? {
+                ...r,
+                receipt_required: nextRequired,
+                receipt_missing: nextMissing,
+              }
+            : r
+        )
       );
       router.refresh();
     } finally {
@@ -319,6 +414,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                 receipt_name: receipt.receipt_name ?? file.name,
                 receipt_mime: receipt.receipt_mime ?? file.type,
                 receipt_size: receipt.receipt_size ?? file.size,
+                receipt_missing: false,
               }
             : r
         )
@@ -350,6 +446,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                 receipt_name: null,
                 receipt_mime: null,
                 receipt_size: null,
+                receipt_missing: isReceiptRequired(r),
               }
             : r
         )
@@ -367,7 +464,9 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         : toNum(row.expense_eur);
     const isBusy = busyId === row.id;
     const isConfirming = confirmId === row.id;
-    const hasReceipt = Boolean(row.receipt_path || row.receipt_name);
+    const hasReceipt = hasUploadedReceipt(row);
+    const required = isReceiptRequired(row);
+    const missing = isReceiptMissing(row);
 
     return (
       <tr
@@ -394,27 +493,33 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
               {row.note}
             </div>
           )}
-          {hasReceipt && (
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void handleOpenReceipt(row)}
-                className="max-w-[180px] truncate font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
-                title={row.receipt_name ?? "Beleg öffnen"}
-              >
-                {row.receipt_name ?? "Beleg öffnen"}
-              </button>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void handleRemoveReceipt(row.id)}
-                className="text-slate-500 hover:text-red-400 disabled:opacity-50"
-              >
-                entfernen
-              </button>
-            </div>
-          )}
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+            {hasReceipt ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleOpenReceipt(row)}
+                  className="max-w-[180px] truncate font-medium text-amber-300 underline-offset-2 hover:underline disabled:opacity-50"
+                  title={row.receipt_name ?? "Beleg öffnen"}
+                >
+                  {row.receipt_name ?? "Beleg öffnen"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleRemoveReceipt(row.id)}
+                  className="text-slate-500 hover:text-red-400 disabled:opacity-50"
+                >
+                  entfernen
+                </button>
+              </>
+            ) : missing ? (
+              <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                Beleg fehlt
+              </span>
+            ) : null}
+          </div>
         </td>
         <td className="px-3 py-3 text-slate-300">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -424,6 +529,19 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
                 umlagefähig
               </span>
             )}
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleToggleReceiptRequired(row)}
+              title="Belegpflicht umschalten"
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
+                required
+                  ? "border-sky-400/35 bg-sky-400/10 text-sky-300 hover:bg-sky-400/20"
+                  : "border-slate-700 bg-slate-800/70 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {required ? "belegpflichtig" : "ohne Pflicht"}
+            </button>
           </div>
         </td>
         <td className="px-3 py-3 text-slate-400">{row.unit ?? "WE 14 Gesamt"}</td>
@@ -528,6 +646,8 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
               ["Einnahme", "Einnahmen"],
               ["Ausgabe", "Ausgaben"],
               ["Offen", "Offen"],
+              ["Belegpflicht", `Belegpflicht (${missingReceiptStats.requiredCount})`],
+              ["OhneBeleg", `Ohne Beleg (${missingReceiptStats.missingCount})`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -573,6 +693,24 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
           </Link>
         </div>
       </div>
+
+      {missingReceiptStats.missingCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/35 bg-rose-950/30 px-4 py-2.5 text-xs text-rose-200">
+          <span>
+            <strong>{missingReceiptStats.missingCount}</strong> belegpflichtige Buchungen ohne Beleg (Ausgaben:{" "}
+            <strong className="tabular-nums">{eur.format(missingReceiptStats.missingExpenseSum)}</strong>)
+          </span>
+          {filter !== "OhneBeleg" && (
+            <button
+              type="button"
+              onClick={() => setFilter("OhneBeleg")}
+              className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 font-semibold text-rose-200 hover:bg-rose-500/25"
+            >
+              Nur fehlende Belege anzeigen
+            </button>
+          )}
+        </div>
+      )}
 
       {feedback && (
         <div className="rounded-2xl border border-red-500/40 bg-red-950/50 px-4 py-2.5 text-sm text-red-300">
@@ -730,6 +868,11 @@ function FragmentGroupRows({
             <span>·</span>
             <span className="text-emerald-400">+{eur.format(group.income)}</span>
             <span className="text-red-400">-{eur.format(group.expense)}</span>
+            {group.missingReceiptCount > 0 && (
+              <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                {group.missingReceiptCount} ohne Beleg
+              </span>
+            )}
             {group.primaryReceiptRow && (
               <button
                 type="button"

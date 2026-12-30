@@ -21,11 +21,33 @@ interface DbJournalRow {
   allocatable: boolean | null;
   status: "Bezahlt" | "Offen";
   note: string | null;
+  receipt_path?: string | null;
   receipt_name: string | null;
+  receipt_required?: boolean | null;
+  receipt_missing?: boolean | null;
 }
 
 const toNum = (v: number | string | null | undefined) =>
   Number.isFinite(Number(v)) ? Number(v) : 0;
+
+function isCapexCategory(category: string): boolean {
+  return /capex|renov|sanier|anschaff|notar|grundbuch|makler|grunderwerb/i.test(
+    category
+  );
+}
+
+function isReceiptRequiredRow(row: DbJournalRow): boolean {
+  if (typeof row.receipt_required === "boolean") return row.receipt_required;
+  return row.entry_type === "Ausgabe" || isCapexCategory(row.category);
+}
+
+function isReceiptMissingRow(row: DbJournalRow): boolean {
+  const hasReceipt = Boolean(row.receipt_path || row.receipt_name);
+  if (typeof row.receipt_missing === "boolean") {
+    return row.receipt_missing && !hasReceipt;
+  }
+  return isReceiptRequiredRow(row) && !hasReceipt;
+}
 
 export async function GET(req: NextRequest) {
   const session = await getVerifiedImmoSession();
@@ -39,39 +61,65 @@ export async function GET(req: NextRequest) {
   const status = searchParams.get("status");
   const entryType = searchParams.get("entryType");
   const category = searchParams.get("category");
+  const receiptRequiredParam = searchParams.get("receiptRequired");
+  const receiptMissingParam = searchParams.get("receiptMissing");
   const q = searchParams.get("q")?.trim().toLowerCase() ?? "";
 
   const supabase = getSupabaseServer();
-  let query = supabase
-    .schema("immo")
-    .from("journal_entries")
-    .select(
-      "id,booking_date,doc_ref,entry_type,category,unit,income_eur,expense_eur,allocatable,status,note,receipt_name"
-    )
-    .eq("owner_user_id", session.userId)
-    .order("booking_date", { ascending: false });
 
-  if (year && /^\d{4}$/.test(year)) {
-    query = query
-      .gte("booking_date", `${year}-01-01`)
-      .lte("booking_date", `${year}-12-31`);
-  }
-  if (status === "Offen" || status === "Bezahlt") {
-    query = query.eq("status", status);
-  }
-  if (entryType === "Einnahme" || entryType === "Ausgabe") {
-    query = query.eq("entry_type", entryType);
-  }
-  if (category && category !== "all") {
-    query = query.eq("category", category);
+  const selectWithFlags =
+    "id,booking_date,doc_ref,entry_type,category,unit,income_eur,expense_eur,allocatable,status,note,receipt_path,receipt_name,receipt_required,receipt_missing";
+  const selectFallback =
+    "id,booking_date,doc_ref,entry_type,category,unit,income_eur,expense_eur,allocatable,status,note,receipt_path,receipt_name";
+
+  const buildQuery = (columns: string) => {
+    let query = supabase
+      .schema("immo")
+      .from("journal_entries")
+      .select(columns)
+      .eq("owner_user_id", session.userId)
+      .order("booking_date", { ascending: false });
+
+    if (year && /^\d{4}$/.test(year)) {
+      query = query
+        .gte("booking_date", `${year}-01-01`)
+        .lte("booking_date", `${year}-12-31`);
+    }
+    if (status === "Offen" || status === "Bezahlt") {
+      query = query.eq("status", status);
+    }
+    if (entryType === "Einnahme" || entryType === "Ausgabe") {
+      query = query.eq("entry_type", entryType);
+    }
+    if (category && category !== "all") {
+      query = query.eq("category", category);
+    }
+    return query;
+  };
+
+  let { data, error } = await buildQuery(selectWithFlags);
+  if (
+    error &&
+    (error.code === "42703" ||
+      /receipt_required|receipt_missing/i.test(error.message ?? ""))
+  ) {
+    const retry = await buildQuery(selectFallback);
+    data = retry.data;
+    error = retry.error;
   }
 
-  const { data, error } = await query;
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  let dbRows = (data ?? []) as DbJournalRow[];
+  let dbRows = ((data ?? []) as unknown) as DbJournalRow[];
+
+  if (receiptRequiredParam === "true") {
+    dbRows = dbRows.filter((r) => isReceiptRequiredRow(r));
+  }
+  if (receiptMissingParam === "true") {
+    dbRows = dbRows.filter((r) => isReceiptMissingRow(r));
+  }
   if (q) {
     dbRows = dbRows.filter(
       (r) =>
@@ -86,6 +134,9 @@ export async function GET(req: NextRequest) {
   const rows: ImmoJournalRow[] = dbRows.map((r) => {
     const isIncome = r.entry_type === "Einnahme";
     const eurAmount = isIncome ? toNum(r.income_eur) : toNum(r.expense_eur);
+    const required = isReceiptRequiredRow(r);
+    const missing = isReceiptMissingRow(r);
+
     return {
       id: r.id,
       entry_date: r.booking_date,
@@ -97,11 +148,14 @@ export async function GET(req: NextRequest) {
       amount_cents: Math.round(eurAmount * 100),
       notes: r.note,
       receipt_name: r.receipt_name,
+      receipt_required: required,
+      receipt_missing: missing,
     };
   });
 
   const stamp = new Date().toISOString().slice(0, 10);
-  const payload = format === "datev" ? buildImmoDatevCsv(rows) : buildImmoCsv(rows);
+  const rawPayload = format === "datev" ? buildImmoDatevCsv(rows) : buildImmoCsv(rows);
+  const payload = rawPayload.startsWith("\uFEFF") ? rawPayload : `\uFEFF${rawPayload}`;
   const filename =
     format === "datev"
       ? `warthaer-14-we14-datev-${stamp}.csv`
