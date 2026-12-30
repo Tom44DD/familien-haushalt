@@ -111,7 +111,8 @@ export async function POST(req: NextRequest) {
     building_share_pct: d.buildingSharePct,
     afa_rate_pct: d.afaRatePct,
     estimated_value_eur: d.estimatedValueEur ?? null,
-    value_updated_at: d.valueUpdatedAt ?? (d.estimatedValueEur != null ? nowIso.slice(0, 10) : null),
+    value_updated_at:
+      d.valueUpdatedAt ?? (d.estimatedValueEur != null ? nowIso.slice(0, 10) : null),
     updated_at: nowIso,
   };
 
@@ -127,17 +128,40 @@ export async function POST(req: NextRequest) {
   }
 
   if (typeof d.estimatedValueEur === "number" && d.estimatedValueEur > 0) {
-    await supabase
+    const valuationDate = d.valueUpdatedAt ?? nowIso.slice(0, 10);
+    const { data: latestVals, error: valLookupError } = await supabase
       .schema("immo")
       .from("property_valuations")
-      .insert({
-        owner_user_id: session.userId,
-        property_id: property.id,
-        valuation_date: d.valueUpdatedAt ?? nowIso.slice(0, 10),
-        estimated_value_eur: d.estimatedValueEur,
-        source: "manual",
-        note: "Aktualisierung über Wirtschaftlichkeits-Seite",
-      });
+      .select("id, valuation_date, estimated_value_eur")
+      .eq("owner_user_id", session.userId)
+      .eq("property_id", property.id)
+      .order("valuation_date", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1);
+
+    const latest = !valLookupError ? latestVals?.[0] : null;
+    const isDuplicate =
+      latest &&
+      latest.valuation_date === valuationDate &&
+      Number(latest.estimated_value_eur) === d.estimatedValueEur;
+
+    if (!isDuplicate) {
+      const { error: valInsertError } = await supabase
+        .schema("immo")
+        .from("property_valuations")
+        .insert({
+          owner_user_id: session.userId,
+          property_id: property.id,
+          valuation_date: valuationDate,
+          estimated_value_eur: d.estimatedValueEur,
+          source: "manual",
+          note: "Aktualisierung über Wirtschaftlichkeits-Seite",
+        });
+
+      if (valInsertError) {
+        return NextResponse.json({ error: valInsertError.message }, { status: 500 });
+      }
+    }
   }
 
   return NextResponse.json({ property }, { status: 201 });

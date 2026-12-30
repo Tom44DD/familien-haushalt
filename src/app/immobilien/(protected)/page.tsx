@@ -19,6 +19,14 @@ interface Row {
   receipt_name: string | null;
 }
 
+interface EconomicsRow {
+  remaining_debt_eur: number | string | null;
+  active_monthly_payment_eur: number | string | null;
+  operating_net_eur: number | string | null;
+  net_equity_value_eur: number | string | null;
+  annual_afa_estimate_eur: number | string | null;
+}
+
 interface Vorgang {
   key: string;
   label: string;
@@ -40,6 +48,11 @@ const ACQUISITION_CATEGORIES = new Set([
 ]);
 
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+const eurShort = new Intl.NumberFormat("de-DE", {
+  style: "currency",
+  currency: "EUR",
+  maximumFractionDigits: 0,
+});
 const deDate = new Intl.DateTimeFormat("de-DE", {
   day: "2-digit",
   month: "2-digit",
@@ -73,18 +86,29 @@ export default async function ImmobilienOverviewPage() {
   const session = await getVerifiedImmoSession();
   const supabase = getSupabaseServer();
 
-  const { data, error } = await supabase
-    .schema("immo")
-    .from("journal_entries")
-    .select(
-      "id, booking_date, doc_ref, entry_type, category, unit, income_eur, expense_eur, allocatable, status, receipt_path, receipt_name"
-    )
-    .eq("owner_user_id", session!.userId)
-    .order("booking_date", { ascending: false });
+  const [journalRes, economicsRes] = await Promise.all([
+    supabase
+      .schema("immo")
+      .from("journal_entries")
+      .select(
+        "id, booking_date, doc_ref, entry_type, category, unit, income_eur, expense_eur, allocatable, status, receipt_path, receipt_name"
+      )
+      .eq("owner_user_id", session!.userId)
+      .order("booking_date", { ascending: false }),
+    supabase
+      .schema("immo")
+      .from("v_property_economics")
+      .select(
+        "remaining_debt_eur, active_monthly_payment_eur, operating_net_eur, net_equity_value_eur, annual_afa_estimate_eur"
+      )
+      .eq("owner_user_id", session!.userId)
+      .limit(1),
+  ]);
 
-  if (error) throw new Error(error.message);
+  if (journalRes.error) throw new Error(journalRes.error.message);
 
-  const rows = (data ?? []) as Row[];
+  const econ = (economicsRes.data?.[0] ?? null) as EconomicsRow | null;
+  const rows = (journalRes.data ?? []) as Row[];
   const income = rows.reduce((s, r) => s + num(r.income_eur), 0);
   const runningExpense = rows
     .filter((r) => r.entry_type === "Ausgabe" && !ACQUISITION_CATEGORIES.has(r.category))
@@ -168,6 +192,12 @@ export default async function ImmobilienOverviewPage() {
         </div>
         <div className="flex gap-2.5">
           <Link
+            href="/immobilien/wirtschaftlichkeit"
+            className="rounded-xl border border-[#242E42] bg-[#111622] px-4 py-2 text-sm font-medium text-amber-300 transition hover:border-amber-400/50 hover:bg-[#171E2E]"
+          >
+            Wirtschaftlichkeit
+          </Link>
+          <Link
             href="/immobilien/buchungen"
             className="rounded-xl border border-[#242E42] bg-[#111622] px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-amber-400/50 hover:bg-[#171E2E]"
           >
@@ -181,6 +211,52 @@ export default async function ImmobilienOverviewPage() {
           </Link>
         </div>
       </div>
+
+      {econ && (
+        <Link
+          href="/immobilien/wirtschaftlichkeit"
+          className="group block rounded-2xl border border-[#242E42] bg-[#111622] p-5 transition hover:border-amber-400/50"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-amber-300">
+                Wirtschaftlichkeit & Vermögensaufbau
+              </p>
+              <p className="mt-1 text-sm text-slate-300">
+                Zur Simulation, Zinsbindungs-Planung & Darlehensverwaltung →
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-6 text-right tabular-nums">
+              <div>
+                <p className="text-xs text-slate-400">Restschuld</p>
+                <p className="text-base font-semibold text-amber-300">
+                  {eurShort.format(num(econ.remaining_debt_eur))}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">Rate / Monat</p>
+                <p className="text-base font-semibold text-slate-100">
+                  {eurShort.format(num(econ.active_monthly_payment_eur))}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">Netto-EK</p>
+                <p className="text-base font-semibold text-emerald-300">
+                  {econ.net_equity_value_eur != null
+                    ? eurShort.format(num(econ.net_equity_value_eur))
+                    : "—"}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">AfA / Jahr</p>
+                <p className="text-base font-semibold text-slate-100">
+                  {eurShort.format(num(econ.annual_afa_estimate_eur))}
+                </p>
+              </div>
+            </div>
+          </div>
+        </Link>
+      )}
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-[#242E42] bg-[#111622] p-5 tabular-nums">

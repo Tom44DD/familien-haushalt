@@ -26,14 +26,12 @@ export default async function WirtschaftlichkeitPage() {
       .from("properties")
       .select("*")
       .eq("owner_user_id", session.userId)
-      .order("created_at", { ascending: true })
-      .limit(1),
+      .order("created_at", { ascending: true }),
     supabase
       .schema("immo")
       .from("v_property_economics")
       .select("*")
-      .eq("owner_user_id", session.userId)
-      .limit(1),
+      .eq("owner_user_id", session.userId),
     supabase
       .schema("immo")
       .from("loan_schedules")
@@ -44,8 +42,18 @@ export default async function WirtschaftlichkeitPage() {
       .order("start_month", { ascending: false }),
   ]);
 
+  if (propsRes.error) throw new Error(propsRes.error.message);
+  if (viewRes.error) throw new Error(viewRes.error.message);
+  if (loansRes.error) throw new Error(loansRes.error.message);
+
   const initialProperty = (propsRes.data?.[0] ?? null) as PropertyRecord | null;
-  const initialEconomics = (viewRes.data?.[0] ?? null) as EconomicsViewRow | null;
+  const viewRows = (viewRes.data ?? []) as EconomicsViewRow[];
+  const initialEconomics =
+    (initialProperty
+      ? viewRows.find((r) => r.property_id === initialProperty.id)
+      : undefined) ??
+    viewRows[0] ??
+    null;
   const loans = (loansRes.data ?? []) as LoanRecord[];
 
   return (

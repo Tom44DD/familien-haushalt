@@ -13,13 +13,13 @@ const DateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const CreateSchema = z.object({
   propertyId: UuidSchema.nullable().optional(),
   label: z.string().trim().min(1).max(120),
-  monthlyPaymentEur: z.number().finite().positive().max(1_000_000),
+  monthlyPaymentEur: z.number().finite().min(0).max(1_000_000),
   principalEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
   remainingDebtEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
   interestRatePct: z.number().finite().min(0).max(100).nullable().optional(),
   initialRepaymentPct: z.number().finite().min(0).max(100).nullable().optional(),
   fixedUntil: DateSchema.nullable().optional(),
-  startMonth: MonthSchema,
+  startMonth: MonthSchema.optional(),
   endMonth: MonthSchema.nullable().optional(),
   isActive: z.boolean().optional().default(true),
 });
@@ -28,7 +28,7 @@ const PatchSchema = z.object({
   id: UuidSchema,
   propertyId: UuidSchema.nullable().optional(),
   isActive: z.boolean().optional(),
-  monthlyPaymentEur: z.number().finite().positive().max(1_000_000).optional(),
+  monthlyPaymentEur: z.number().finite().min(0).max(1_000_000).optional(),
   principalEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
   remainingDebtEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
   interestRatePct: z.number().finite().min(0).max(100).nullable().optional(),
@@ -40,6 +40,22 @@ const PatchSchema = z.object({
 
 const LOAN_SELECT =
   "id, property_id, label, monthly_payment_eur, principal_eur, remaining_debt_eur, interest_rate_pct, initial_repayment_pct, fixed_until, start_month, end_month, is_active";
+
+async function ownsProperty(
+  supabase: ReturnType<typeof getSupabaseServer>,
+  ownerUserId: string,
+  propertyId: string
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .schema("immo")
+    .from("properties")
+    .select("id")
+    .eq("id", propertyId)
+    .eq("owner_user_id", ownerUserId)
+    .maybeSingle();
+
+  return !error && Boolean(data);
+}
 
 export async function GET() {
   const session = await getVerifiedImmoSession();
@@ -75,7 +91,8 @@ export async function POST(req: NextRequest) {
   }
 
   const d = parsed.data;
-  if (d.endMonth && d.endMonth < d.startMonth) {
+  const startMonth = d.startMonth ?? new Date().toISOString().slice(0, 7);
+  if (d.endMonth && d.endMonth < startMonth) {
     return NextResponse.json(
       { error: "Endmonat darf nicht vor dem Startmonat liegen" },
       { status: 400 }
@@ -83,6 +100,10 @@ export async function POST(req: NextRequest) {
   }
 
   const supabase = getSupabaseServer();
+  if (d.propertyId && !(await ownsProperty(supabase, session.userId, d.propertyId))) {
+    return NextResponse.json({ error: "Objekt nicht gefunden" }, { status: 404 });
+  }
+
   const { data, error } = await supabase
     .schema("immo")
     .from("loan_schedules")
@@ -96,7 +117,7 @@ export async function POST(req: NextRequest) {
       interest_rate_pct: d.interestRatePct ?? null,
       initial_repayment_pct: d.initialRepaymentPct ?? null,
       fixed_until: d.fixedUntil ?? null,
-      start_month: d.startMonth,
+      start_month: startMonth,
       end_month: d.endMonth ?? null,
       is_active: d.isActive,
     })
@@ -123,6 +144,12 @@ export async function PATCH(req: NextRequest) {
   }
 
   const d = parsed.data;
+  const supabase = getSupabaseServer();
+
+  if (d.propertyId && !(await ownsProperty(supabase, session.userId, d.propertyId))) {
+    return NextResponse.json({ error: "Objekt nicht gefunden" }, { status: 404 });
+  }
+
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (d.propertyId !== undefined) patch.property_id = d.propertyId;
   if (typeof d.isActive === "boolean") patch.is_active = d.isActive;
@@ -143,7 +170,6 @@ export async function PATCH(req: NextRequest) {
   if (d.endMonth !== undefined) patch.end_month = d.endMonth;
   if (typeof d.label === "string") patch.label = d.label;
 
-  const supabase = getSupabaseServer();
   const { data, error } = await supabase
     .schema("immo")
     .from("loan_schedules")

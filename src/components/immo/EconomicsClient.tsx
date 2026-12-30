@@ -56,9 +56,27 @@ interface Props {
   loans: LoanRecord[];
 }
 
+interface YearlyRow {
+  year: number;
+  monthIndex: number;
+  interestYearEur: number;
+  principalYearEur: number;
+  remainingDebtEur: number;
+  isPostFixedRate: boolean;
+  estimatedValueEur: number | null;
+  netWorthEur: number | null;
+  cumulativeCashflowEur: number | null;
+}
+
 const eur = new Intl.NumberFormat("de-DE", {
   style: "currency",
   currency: "EUR",
+  maximumFractionDigits: 0,
+});
+
+const eurAxis = new Intl.NumberFormat("de-DE", {
+  notation: "compact",
+  compactDisplay: "short",
   maximumFractionDigits: 0,
 });
 
@@ -117,6 +135,16 @@ export function EconomicsClient({
     )
   );
   const [savingLoanId, setSavingLoanId] = useState<string | null>(null);
+
+  // Kompaktes Aufklapp-Formular für neues Darlehen (kein dauerhaftes Zeilen-Layout)
+  const [showNewLoanForm, setShowNewLoanForm] = useState(false);
+  const [newLoanLabel, setNewLoanLabel] = useState("");
+  const [newLoanDebt, setNewLoanDebt] = useState("");
+  const [newLoanRate, setNewLoanRate] = useState("3.8");
+  const [newLoanPayment, setNewLoanPayment] = useState("");
+  const [newLoanFixedUntil, setNewLoanFixedUntil] = useState("");
+  const [creatingLoan, setCreatingLoan] = useState(false);
+
   const [refreshing, setRefreshing] = useState(false);
 
   // Simulations-Regler
@@ -125,50 +153,54 @@ export function EconomicsClient({
     const active = initialLoans.find((l) => l.is_active && l.interest_rate_pct != null);
     return active?.interest_rate_pct ?? 3.5;
   });
+  const [simFollowUpInterestPct, setSimFollowUpInterestPct] = useState(4.5);
   const [simAppreciationPct, setSimAppreciationPct] = useState(1.5);
   const [vacancyPct, setVacancyPct] = useState(0);
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const refreshEconomicsFromApi = useCallback(async (targetPropertyId?: string | null) => {
-    setRefreshing(true);
-    try {
-      const res = await fetch("/api/immo/economics", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json().catch(() => null);
-      if (!data) return;
+  const refreshEconomicsFromApi = useCallback(
+    async (targetPropertyId?: string | null) => {
+      setRefreshing(true);
+      try {
+        const res = await fetch("/api/immo/economics", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!data) return;
 
-      const rows = Array.isArray(data.economics) ? (data.economics as EconomicsViewRow[]) : [];
-      const activeId = targetPropertyId ?? propertyId;
-      const matched =
-        (activeId ? rows.find((r) => r.property_id === activeId) : undefined) ?? rows[0] ?? null;
-      if (matched) {
-        setEconomicsRow(matched);
-      }
+        const rows = Array.isArray(data.economics) ? (data.economics as EconomicsViewRow[]) : [];
+        const activeId = targetPropertyId ?? propertyId;
+        const matched =
+          (activeId ? rows.find((r) => r.property_id === activeId) : undefined) ?? rows[0] ?? null;
+        if (matched) {
+          setEconomicsRow(matched);
+        }
 
-      if (Array.isArray(data.loans)) {
-        const nextLoans = data.loans as LoanRecord[];
-        setLoans(nextLoans);
-        setLoanDrafts(
-          Object.fromEntries(
-            nextLoans.map((l) => [
-              l.id,
-              {
-                remainingDebt: String(l.remaining_debt_eur ?? l.principal_eur ?? 0),
-                interestRate: String(l.interest_rate_pct ?? 0),
-                monthlyPayment: String(l.monthly_payment_eur ?? 0),
-                fixedUntil: l.fixed_until ? l.fixed_until.slice(0, 10) : "",
-                assignedToProperty: Boolean(activeId && l.property_id === activeId),
-              },
-            ])
-          )
-        );
+        if (Array.isArray(data.loans)) {
+          const nextLoans = data.loans as LoanRecord[];
+          setLoans(nextLoans);
+          setLoanDrafts(
+            Object.fromEntries(
+              nextLoans.map((l) => [
+                l.id,
+                {
+                  remainingDebt: String(l.remaining_debt_eur ?? l.principal_eur ?? 0),
+                  interestRate: String(l.interest_rate_pct ?? 0),
+                  monthlyPayment: String(l.monthly_payment_eur ?? 0),
+                  fixedUntil: l.fixed_until ? l.fixed_until.slice(0, 10) : "",
+                  assignedToProperty: Boolean(activeId && l.property_id === activeId),
+                },
+              ])
+            )
+          );
+        }
+      } finally {
+        setRefreshing(false);
       }
-    } finally {
-      setRefreshing(false);
-    }
-  }, [propertyId]);
+    },
+    [propertyId]
+  );
 
   const journalNotaryEur = Number(economicsRow?.journal_notary_eur ?? 0);
   const journalLandRegistryEur = Number(economicsRow?.journal_land_registry_eur ?? 0);
@@ -183,6 +215,20 @@ export function EconomicsClient({
     (sum, l) => sum + Number(l.remaining_debt_eur ?? l.principal_eur ?? 0),
     0
   );
+
+  const fixedUntilMonths = useMemo(() => {
+    const earliestFixed = activeLoans
+      .map((l) => l.fixed_until)
+      .filter((d): d is string => Boolean(d))
+      .sort()[0];
+    if (!earliestFixed) return null;
+    const now = new Date();
+    const target = new Date(earliestFixed);
+    const diff =
+      (target.getFullYear() - now.getFullYear()) * 12 +
+      (target.getMonth() - now.getMonth());
+    return diff > 0 ? diff : 0;
+  }, [activeLoans]);
 
   const opIncome = (economicsRow?.operating_income_eur ?? 0) * (1 - vacancyPct / 100);
   const opExpense = economicsRow?.operating_expense_eur ?? 0;
@@ -225,12 +271,14 @@ export function EconomicsClient({
     ]
   );
 
-  const trajectory = useMemo(() => {
+  const yearlyRows = useMemo<YearlyRow[]>(() => {
     const months = simYears * 12;
     const baseValue = estimatedValue.trim() ? num(estimatedValue) : num(purchasePrice);
     const points = simulateLoanAndWealthTrajectory({
       principalEur: loanDebtSum,
       interestRatePct: simInterestPct,
+      followUpInterestRatePct: simFollowUpInterestPct,
+      fixedUntilMonths,
       monthlyPaymentEur: loanRateSum,
       months,
       annualAppreciationPct: simAppreciationPct,
@@ -238,18 +286,107 @@ export function EconomicsClient({
       monthlyOperatingNetEur: summary.operatingNetEur,
       equityInvestedEur: num(equity),
     });
-    return points.filter((_, idx) => (idx + 1) % 12 === 0);
+
+    const out: YearlyRow[] = [];
+    for (let y = 0; y < simYears; y++) {
+      const slice = points.slice(y * 12, (y + 1) * 12);
+      if (slice.length === 0) break;
+      const last = slice[slice.length - 1];
+      out.push({
+        year: y + 1,
+        monthIndex: last.monthIndex,
+        interestYearEur: slice.reduce((s, p) => s + p.interestEur, 0),
+        principalYearEur: slice.reduce((s, p) => s + p.principalRepaidEur, 0),
+        remainingDebtEur: last.remainingDebtEur,
+        isPostFixedRate: last.isPostFixedRate,
+        estimatedValueEur: last.estimatedValueEur,
+        netWorthEur: last.netWorthEur,
+        cumulativeCashflowEur: last.cumulativeCashflowEur,
+      });
+    }
+    return out;
   }, [
     simYears,
     estimatedValue,
     purchasePrice,
     loanDebtSum,
     simInterestPct,
+    simFollowUpInterestPct,
+    fixedUntilMonths,
     loanRateSum,
     simAppreciationPct,
     summary.operatingNetEur,
     equity,
   ]);
+
+  const chartGeometry = useMemo(() => {
+    if (yearlyRows.length === 0) return null;
+    const width = 820;
+    const height = 230;
+    const padLeft = 64;
+    const padRight = 18;
+    const padTop = 16;
+    const padBottom = 34;
+
+    const rawMax = Math.max(
+      1,
+      ...yearlyRows.map((r) => Math.max(r.remainingDebtEur, r.estimatedValueEur ?? 0))
+    );
+    const step = rawMax <= 100_000 ? 25_000 : 50_000;
+    const maxVal = Math.ceil(rawMax / step) * step;
+
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    const toX = (idx: number) =>
+      padLeft + (idx / Math.max(1, yearlyRows.length - 1)) * plotW;
+    const toY = (val: number) =>
+      padTop + plotH - (Math.max(0, val) / maxVal) * plotH;
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+      value: maxVal * t,
+      y: toY(maxVal * t),
+    }));
+
+    const tickStep = Math.max(1, Math.ceil(yearlyRows.length / 7));
+    const xTicks = yearlyRows
+      .map((r, i) => ({ row: r, i }))
+      .filter(
+        ({ i, row }) =>
+          i === 0 || i === yearlyRows.length - 1 || row.year % tickStep === 0
+      );
+
+    const debtPath = yearlyRows
+      .map(
+        (r, i) =>
+          `${i === 0 ? "M" : "L"} ${toX(i).toFixed(1)} ${toY(r.remainingDebtEur).toFixed(1)}`
+      )
+      .join(" ");
+
+    const hasVal = yearlyRows.some((r) => r.estimatedValueEur !== null);
+    const valuePath = hasVal
+      ? yearlyRows
+          .map(
+            (r, i) =>
+              `${i === 0 ? "M" : "L"} ${toX(i).toFixed(1)} ${toY(r.estimatedValueEur ?? 0).toFixed(1)}`
+          )
+          .join(" ")
+      : null;
+
+    return {
+      width,
+      height,
+      padLeft,
+      padRight,
+      padTop,
+      plotH,
+      debtPath,
+      valuePath,
+      yTicks,
+      xTicks,
+      toX,
+    };
+  }, [yearlyRows]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -326,6 +463,45 @@ export function EconomicsClient({
     }
   }
 
+  async function handleCreateLoan(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newLoanLabel.trim()) return;
+    setCreatingLoan(true);
+    setFeedback(null);
+
+    try {
+      const debtVal = num(newLoanDebt);
+      const res = await fetch("/api/immo/loans", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          propertyId,
+          label: newLoanLabel.trim(),
+          principalEur: debtVal,
+          remainingDebtEur: debtVal,
+          interestRatePct: num(newLoanRate),
+          monthlyPaymentEur: Math.max(0.01, num(newLoanPayment, 0.01)),
+          fixedUntil: newLoanFixedUntil.trim() ? newLoanFixedUntil.trim() : null,
+          isActive: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.schedule) {
+        setFeedback(data.error ?? "Neues Darlehen konnte nicht angelegt werden.");
+        return;
+      }
+      setNewLoanLabel("");
+      setNewLoanDebt("");
+      setNewLoanPayment("");
+      setNewLoanFixedUntil("");
+      setShowNewLoanForm(false);
+      await refreshEconomicsFromApi(propertyId);
+      setFeedback(`Darlehen „${data.schedule.label}“ angelegt.`);
+    } finally {
+      setCreatingLoan(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -360,9 +536,7 @@ export function EconomicsClient({
           <p className="text-xs text-slate-400">Cashflow nach Rate (Jahr)</p>
           <p
             className={`mt-1 text-xl font-semibold tabular-nums ${
-              summary.annualCashflowAfterDebtEur >= 0
-                ? "text-emerald-300"
-                : "text-red-300"
+              summary.annualCashflowAfterDebtEur >= 0 ? "text-emerald-300" : "text-red-300"
             }`}
           >
             {eur.format(summary.annualCashflowAfterDebtEur)}
@@ -379,10 +553,12 @@ export function EconomicsClient({
             Journal Notar: <strong className="tabular-nums">{eur.format(journalNotaryEur)}</strong>
           </span>
           <span>
-            Journal Grundbuch: <strong className="tabular-nums">{eur.format(journalLandRegistryEur)}</strong>
+            Journal Grundbuch:{" "}
+            <strong className="tabular-nums">{eur.format(journalLandRegistryEur)}</strong>
           </span>
           <span>
-            Journal Capex (initial): <strong className="tabular-nums">{eur.format(journalCapexEur)}</strong>
+            Journal Capex (initial):{" "}
+            <strong className="tabular-nums">{eur.format(journalCapexEur)}</strong>
           </span>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -418,10 +594,77 @@ export function EconomicsClient({
         </div>
       </section>
 
-      <section className="space-y-3 rounded-3xl border border-[#242E42] bg-[#111622] p-6">
-        <h2 className="text-base font-semibold text-slate-100">
-          Darlehen & Verknüpfung mit {name}
-        </h2>
+      <section className="space-y-4 rounded-3xl border border-[#242E42] bg-[#111622] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-slate-100">
+            Darlehen & Verknüpfung mit {name}
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowNewLoanForm((prev) => !prev)}
+            className="rounded-lg border border-amber-400/50 bg-amber-400/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-400/25"
+          >
+            {showNewLoanForm ? "Abbrechen" : "+ Darlehen"}
+          </button>
+        </div>
+
+        {showNewLoanForm && (
+          <form
+            onSubmit={handleCreateLoan}
+            className="grid gap-3 rounded-2xl border border-amber-400/30 bg-[#0B0F17] p-4 md:grid-cols-6 md:items-end"
+          >
+            <label className="space-y-1 text-xs text-slate-300">
+              <span>Bezeichnung</span>
+              <input
+                value={newLoanLabel}
+                onChange={(e) => setNewLoanLabel(e.target.value)}
+                placeholder="z. B. KfW / Zweitdarlehen"
+                className="w-full rounded-lg border border-[#242E42] bg-[#111622] px-2.5 py-1.5 text-slate-100"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-slate-300">
+              <span>Summe (€)</span>
+              <input
+                value={newLoanDebt}
+                onChange={(e) => setNewLoanDebt(e.target.value)}
+                className="w-full rounded-lg border border-[#242E42] bg-[#111622] px-2.5 py-1.5 text-slate-100 tabular-nums"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-slate-300">
+              <span>Zins (% p.a.)</span>
+              <input
+                value={newLoanRate}
+                onChange={(e) => setNewLoanRate(e.target.value)}
+                className="w-full rounded-lg border border-[#242E42] bg-[#111622] px-2.5 py-1.5 text-slate-100 tabular-nums"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-slate-300">
+              <span>Rate (€/M)</span>
+              <input
+                value={newLoanPayment}
+                onChange={(e) => setNewLoanPayment(e.target.value)}
+                className="w-full rounded-lg border border-[#242E42] bg-[#111622] px-2.5 py-1.5 text-slate-100 tabular-nums"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-slate-300">
+              <span>Zinsbindung bis</span>
+              <input
+                type="date"
+                value={newLoanFixedUntil}
+                onChange={(e) => setNewLoanFixedUntil(e.target.value)}
+                className="w-full rounded-lg border border-[#242E42] bg-[#111622] px-2.5 py-1.5 text-slate-100 tabular-nums"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={creatingLoan}
+              className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-semibold text-[#111622] hover:bg-amber-300 disabled:opacity-50"
+            >
+              {creatingLoan ? "Legt an…" : "Anlegen"}
+            </button>
+          </form>
+        )}
+
         {loans.length === 0 ? (
           <p className="text-xs text-slate-400">Keine Darlehenszeilen vorhanden.</p>
         ) : (
@@ -432,7 +675,7 @@ export function EconomicsClient({
               return (
                 <div
                   key={loan.id}
-                  className="grid gap-3 rounded-2xl border border-[#242E42] bg-[#0B0F17] p-4 md:grid-cols-6 md:items-end"
+                  className="grid gap-3 rounded-2xl border border-[#242E42] bg-[#0B0F17] p-4 md:grid-cols-7 md:items-end"
                 >
                   <div className="md:col-span-2">
                     <p className="text-sm font-medium text-slate-100">{loan.label}</p>
@@ -490,6 +733,20 @@ export function EconomicsClient({
                       className="w-full rounded-lg border border-[#242E42] bg-[#111622] px-2.5 py-1.5 text-slate-100 tabular-nums"
                     />
                   </label>
+                  <label className="space-y-1 text-xs text-slate-300">
+                    <span>Zinsbindung bis</span>
+                    <input
+                      type="date"
+                      value={draft.fixedUntil}
+                      onChange={(e) =>
+                        setLoanDrafts((prev) => ({
+                          ...prev,
+                          [loan.id]: { ...draft, fixedUntil: e.target.value },
+                        }))
+                      }
+                      className="w-full rounded-lg border border-[#242E42] bg-[#111622] px-2.5 py-1.5 text-slate-100 tabular-nums"
+                    />
+                  </label>
                   <button
                     type="button"
                     disabled={savingLoanId === loan.id}
@@ -541,41 +798,77 @@ export function EconomicsClient({
 
         <label className="space-y-1 text-xs text-slate-300">
           <span>Kaufpreis (€)</span>
-          <input value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={purchasePrice}
+            onChange={(e) => setPurchasePrice(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
         <label className="space-y-1 text-xs text-slate-300">
           <span>Makler (€)</span>
-          <input value={broker} onChange={(e) => setBroker(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={broker}
+            onChange={(e) => setBroker(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
         <label className="space-y-1 text-xs text-slate-300">
           <span>Notar (€)</span>
-          <input value={notary} onChange={(e) => setNotary(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={notary}
+            onChange={(e) => setNotary(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
 
         <label className="space-y-1 text-xs text-slate-300">
           <span>Grundbuch (€)</span>
-          <input value={landRegistry} onChange={(e) => setLandRegistry(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={landRegistry}
+            onChange={(e) => setLandRegistry(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
         <label className="space-y-1 text-xs text-slate-300">
           <span>Grunderwerbsteuer (€)</span>
-          <input value={transferTax} onChange={(e) => setTransferTax(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={transferTax}
+            onChange={(e) => setTransferTax(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
         <label className="space-y-1 text-xs text-slate-300">
           <span>Anfängliche Renovierung (€)</span>
-          <input value={renovation} onChange={(e) => setRenovation(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={renovation}
+            onChange={(e) => setRenovation(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
 
         <label className="space-y-1 text-xs text-slate-300">
           <span>Eingesetztes Eigenkapital (€)</span>
-          <input value={equity} onChange={(e) => setEquity(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={equity}
+            onChange={(e) => setEquity(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
         <label className="space-y-1 text-xs text-slate-300">
           <span>Gebäudeanteil AfA (%)</span>
-          <input value={buildingShare} onChange={(e) => setBuildingShare(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={buildingShare}
+            onChange={(e) => setBuildingShare(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
         <label className="space-y-1 text-xs text-slate-300">
           <span>AfA-Satz (% p.a.)</span>
-          <input value={afaRate} onChange={(e) => setAfaRate(e.target.value)} className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums" />
+          <input
+            value={afaRate}
+            onChange={(e) => setAfaRate(e.target.value)}
+            className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+          />
         </label>
 
         <label className="space-y-1 text-xs text-slate-300 md:col-span-2">
@@ -608,33 +901,169 @@ export function EconomicsClient({
       <section className="space-y-4 rounded-3xl border border-[#242E42] bg-[#111622] p-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <h2 className="text-base font-semibold text-slate-100">
-            Langfrist-Projektion (Restschuld, Nettovermögen & Cashflow)
+            Langfrist-Projektion (Tilgung, Zinsbindung & Vermögen)
           </h2>
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
             <label className="flex items-center gap-2">
               <span>Horizont: {simYears} J.</span>
-              <input type="range" min={5} max={35} value={simYears} onChange={(e) => setSimYears(Number(e.target.value))} />
+              <input
+                type="range"
+                min={5}
+                max={35}
+                value={simYears}
+                onChange={(e) => setSimYears(Number(e.target.value))}
+              />
             </label>
             <label className="flex items-center gap-2">
               <span>Zins: {simInterestPct.toFixed(1)} %</span>
-              <input type="range" min={0.5} max={8} step={0.1} value={simInterestPct} onChange={(e) => setSimInterestPct(Number(e.target.value))} />
+              <input
+                type="range"
+                min={0.5}
+                max={8}
+                step={0.1}
+                value={simInterestPct}
+                onChange={(e) => setSimInterestPct(Number(e.target.value))}
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              <span>Anschlusszins: {simFollowUpInterestPct.toFixed(1)} %</span>
+              <input
+                type="range"
+                min={0.5}
+                max={8}
+                step={0.1}
+                value={simFollowUpInterestPct}
+                onChange={(e) => setSimFollowUpInterestPct(Number(e.target.value))}
+              />
             </label>
             <label className="flex items-center gap-2">
               <span>Wertentwicklung: {simAppreciationPct.toFixed(1)} %</span>
-              <input type="range" min={-2} max={5} step={0.1} value={simAppreciationPct} onChange={(e) => setSimAppreciationPct(Number(e.target.value))} />
+              <input
+                type="range"
+                min={-2}
+                max={5}
+                step={0.1}
+                value={simAppreciationPct}
+                onChange={(e) => setSimAppreciationPct(Number(e.target.value))}
+              />
             </label>
             <label className="flex items-center gap-2">
               <span>Leerstand: {vacancyPct} %</span>
-              <input type="range" min={0} max={25} step={1} value={vacancyPct} onChange={(e) => setVacancyPct(Number(e.target.value))} />
+              <input
+                type="range"
+                min={0}
+                max={25}
+                step={1}
+                value={vacancyPct}
+                onChange={(e) => setVacancyPct(Number(e.target.value))}
+              />
             </label>
           </div>
         </div>
+
+        {chartGeometry && (
+          <div className="rounded-2xl border border-[#242E42] bg-[#0B0F17] p-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-400">
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-amber-400" />
+                  Restschuld
+                </span>
+                {chartGeometry.valuePath && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    Objektwert
+                  </span>
+                )}
+              </div>
+              <span>Achsen: EUR (Y) · Jahre (X)</span>
+            </div>
+            <svg
+              viewBox={`0 0 ${chartGeometry.width} ${chartGeometry.height}`}
+              className="h-56 w-full"
+              role="img"
+              aria-label="Verlauf von Restschuld und Objektwert mit Achsenbeschriftung"
+            >
+              {chartGeometry.yTicks.map((tick) => (
+                <g key={tick.value}>
+                  <line
+                    x1={chartGeometry.padLeft}
+                    y1={tick.y}
+                    x2={chartGeometry.width - chartGeometry.padRight}
+                    y2={tick.y}
+                    stroke="#1D2536"
+                    strokeDasharray="3 3"
+                  />
+                  <text
+                    x={chartGeometry.padLeft - 8}
+                    y={tick.y + 3.5}
+                    textAnchor="end"
+                    fill="#94a3b8"
+                    fontSize="10"
+                  >
+                    {eurAxis.format(tick.value)} €
+                  </text>
+                </g>
+              ))}
+
+              <line
+                x1={chartGeometry.padLeft}
+                y1={chartGeometry.padTop + chartGeometry.plotH}
+                x2={chartGeometry.width - chartGeometry.padRight}
+                y2={chartGeometry.padTop + chartGeometry.plotH}
+                stroke="#334155"
+              />
+
+              {chartGeometry.xTicks.map(({ row, i }) => {
+                const x = chartGeometry.toX(i);
+                const yBase = chartGeometry.padTop + chartGeometry.plotH;
+                return (
+                  <g key={row.year}>
+                    <line
+                      x1={x}
+                      y1={yBase}
+                      x2={x}
+                      y2={yBase + 4}
+                      stroke="#475569"
+                    />
+                    <text
+                      x={x}
+                      y={yBase + 16}
+                      textAnchor="middle"
+                      fill="#94a3b8"
+                      fontSize="10"
+                    >
+                      J{row.year}
+                    </text>
+                  </g>
+                );
+              })}
+
+              <path
+                d={chartGeometry.debtPath}
+                fill="none"
+                stroke="#fbbf24"
+                strokeWidth="2.5"
+              />
+              {chartGeometry.valuePath && (
+                <path
+                  d={chartGeometry.valuePath}
+                  fill="none"
+                  stroke="#34d399"
+                  strokeWidth="2.5"
+                />
+              )}
+            </svg>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs tabular-nums">
             <thead className="border-b border-[#242E42] text-slate-400">
               <tr>
                 <th className="py-2 pr-4">Jahr</th>
+                <th className="py-2 pr-4">Zins / J.</th>
+                <th className="py-2 pr-4">Tilgung / J.</th>
                 <th className="py-2 pr-4">Restschuld</th>
                 <th className="py-2 pr-4">Objektwert</th>
                 <th className="py-2 pr-4">Nettovermögen</th>
@@ -642,18 +1071,34 @@ export function EconomicsClient({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1D2536] text-slate-200">
-              {trajectory.map((pt) => (
-                <tr key={pt.monthIndex}>
-                  <td className="py-2 pr-4">J{pt.monthIndex / 12}</td>
-                  <td className="py-2 pr-4">{eur.format(pt.remainingDebtEur)}</td>
+              {yearlyRows.map((row) => (
+                <tr
+                  key={row.year}
+                  className={row.isPostFixedRate ? "bg-amber-400/5" : undefined}
+                >
                   <td className="py-2 pr-4">
-                    {pt.estimatedValueEur !== null ? eur.format(pt.estimatedValueEur) : "—"}
+                    J{row.year}
+                    {row.isPostFixedRate && (
+                      <span className="ml-1.5 rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                        Anschluss
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2 pr-4 text-slate-400">{eur.format(row.interestYearEur)}</td>
+                  <td className="py-2 pr-4 text-emerald-300">
+                    {eur.format(row.principalYearEur)}
+                  </td>
+                  <td className="py-2 pr-4">{eur.format(row.remainingDebtEur)}</td>
+                  <td className="py-2 pr-4">
+                    {row.estimatedValueEur !== null ? eur.format(row.estimatedValueEur) : "—"}
                   </td>
                   <td className="py-2 pr-4">
-                    {pt.netWorthEur !== null ? eur.format(pt.netWorthEur) : "—"}
+                    {row.netWorthEur !== null ? eur.format(row.netWorthEur) : "—"}
                   </td>
                   <td className="py-2">
-                    {pt.cumulativeCashflowEur !== null ? eur.format(pt.cumulativeCashflowEur) : "—"}
+                    {row.cumulativeCashflowEur !== null
+                      ? eur.format(row.cumulativeCashflowEur)
+                      : "—"}
                   </td>
                 </tr>
               ))}

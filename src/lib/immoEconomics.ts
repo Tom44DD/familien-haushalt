@@ -21,6 +21,8 @@ export interface PropertyEconomicsInput {
 export interface LoanSimulationInput {
   principalEur: number;
   interestRatePct: number;
+  followUpInterestRatePct?: number;
+  fixedUntilMonths?: number | null;
   monthlyPaymentEur: number;
   months: number;
   annualAppreciationPct?: number;
@@ -34,6 +36,7 @@ export interface LoanMonthPoint {
   monthIndex: number;
   interestEur: number;
   principalRepaidEur: number;
+  isPostFixedRate: boolean;
   remainingDebtEur: number;
   estimatedValueEur: number | null;
   netWorthEur: number | null;
@@ -142,8 +145,17 @@ export function simulateLoanAndWealthTrajectory(
   input: LoanSimulationInput
 ): LoanMonthPoint[] {
   const months = Math.max(1, Math.min(600, Math.floor(input.months)));
-  const annualRate = nonNeg(input.interestRatePct) / 100;
-  const monthlyRate = annualRate / 12;
+  const initialAnnualRate = nonNeg(input.interestRatePct) / 100;
+  const followUpAnnualRate =
+    typeof input.followUpInterestRatePct === "number" &&
+    Number.isFinite(input.followUpInterestRatePct)
+      ? nonNeg(input.followUpInterestRatePct) / 100
+      : initialAnnualRate;
+  const fixedUntilMonths =
+    typeof input.fixedUntilMonths === "number" &&
+    Number.isFinite(input.fixedUntilMonths)
+      ? Math.max(0, Math.floor(input.fixedUntilMonths))
+      : null;
   const payment = nonNeg(input.monthlyPaymentEur);
 
   let debt = nonNeg(input.principalEur);
@@ -168,6 +180,10 @@ export function simulateLoanAndWealthTrajectory(
   const points: LoanMonthPoint[] = [];
 
   for (let m = 1; m <= months; m++) {
+    const isPostFixedRate =
+      fixedUntilMonths !== null && fixedUntilMonths > 0 && m > fixedUntilMonths;
+    const monthlyRate = (isPostFixedRate ? followUpAnnualRate : initialAnnualRate) / 12;
+
     const interestEur = round2(debt * monthlyRate);
     const rawPrincipal = Math.max(0, payment - interestEur);
     const principalRepaidEur = round2(Math.min(debt, rawPrincipal));
@@ -188,6 +204,7 @@ export function simulateLoanAndWealthTrajectory(
       monthIndex: m,
       interestEur,
       principalRepaidEur,
+      isPostFixedRate,
       remainingDebtEur: debt,
       estimatedValueEur: value,
       netWorthEur: value !== null ? round2(value - debt) : null,

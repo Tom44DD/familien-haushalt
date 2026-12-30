@@ -96,7 +96,7 @@ export function OverviewDashboardClient({ entries }: { entries: OverviewEntry[] 
     const openSum = openEntries.reduce((s, e) => s + e.expense_eur, 0);
 
     const missingReceiptEntries = entries.filter(
-      (e) => e.entry_type === "Ausgabe" && !e.has_receipt
+      (e) => e.entry_type === "Ausgabe" && e.expense_eur > 0 && !e.has_receipt
     );
 
     const runningRatio =
@@ -106,6 +106,8 @@ export function OverviewDashboardClient({ entries }: { entries: OverviewEntry[] 
     const map = new Map<string, GroupedVorgang>();
     for (const e of entries) {
       const { key, label } = deriveGroupKey(e);
+      const isMissingReceipt =
+        e.entry_type === "Ausgabe" && e.expense_eur > 0 && !e.has_receipt;
       const existing = map.get(key);
       if (!existing) {
         map.set(key, {
@@ -118,7 +120,7 @@ export function OverviewDashboardClient({ entries }: { entries: OverviewEntry[] 
           expense: e.expense_eur,
           net: e.income_eur - e.expense_eur,
           openCount: e.status === "Offen" ? 1 : 0,
-          missingReceipts: e.entry_type === "Ausgabe" && !e.has_receipt ? 1 : 0,
+          missingReceipts: isMissingReceipt ? 1 : 0,
           categories: [e.category],
         });
       } else {
@@ -127,7 +129,7 @@ export function OverviewDashboardClient({ entries }: { entries: OverviewEntry[] 
         existing.expense += e.expense_eur;
         existing.net += e.income_eur - e.expense_eur;
         if (e.status === "Offen") existing.openCount += 1;
-        if (e.entry_type === "Ausgabe" && !e.has_receipt) existing.missingReceipts += 1;
+        if (isMissingReceipt) existing.missingReceipts += 1;
         if (!existing.categories.includes(e.category)) existing.categories.push(e.category);
       }
     }
