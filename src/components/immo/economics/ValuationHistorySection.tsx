@@ -53,6 +53,7 @@ export function ValuationHistorySection({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [valuedAt, setValuedAt] = useState(() =>
     new Date().toISOString().slice(0, 10)
@@ -76,6 +77,7 @@ export function ValuationHistorySection({
   }, []);
 
   useEffect(() => {
+    setConfirmDeleteId(null);
     if (!propertyId) return;
     let active = true;
     queueMicrotask(() => {
@@ -222,6 +224,7 @@ export function ValuationHistorySection({
         return;
       }
 
+      setConfirmDeleteId((current) => (current === record.id ? null : current));
       const remaining = visibleValuations.filter((v) => v.id !== record.id);
       setValuations(remaining);
 
@@ -346,6 +349,7 @@ export function ValuationHistorySection({
               {visibleValuations.map((item) => {
                 const val = toNum(item.estimated_value_eur);
                 const isDeleting = deletingId === item.id;
+                const isConfirming = confirmDeleteId === item.id;
                 return (
                   <tr key={item.id}>
                     <td className="py-2 pr-4 whitespace-nowrap">
@@ -368,14 +372,35 @@ export function ValuationHistorySection({
                         >
                           Übernehmen
                         </button>
-                        <button
-                          type="button"
-                          disabled={saving || isDeleting}
-                          onClick={() => void handleDeleteRecord(item)}
-                          className="rounded-lg border border-red-500/35 px-2.5 py-1 text-red-300 hover:bg-red-950/60 disabled:opacity-50"
-                        >
-                          {isDeleting ? "Löscht…" : "Löschen"}
-                        </button>
+                        {isConfirming ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={saving || isDeleting}
+                              onClick={() => void handleDeleteRecord(item)}
+                              className="rounded-lg border border-red-500/60 bg-red-950/70 px-2.5 py-1 font-medium text-red-200 hover:bg-red-900/70 disabled:opacity-50"
+                            >
+                              {isDeleting ? "Löscht…" : "Wirklich löschen"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={saving || isDeleting}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-lg border border-[#242E42] px-2.5 py-1 text-slate-300 hover:bg-[#171E2E] disabled:opacity-50"
+                            >
+                              Abbrechen
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={saving || isDeleting}
+                            onClick={() => setConfirmDeleteId(item.id)}
+                            className="rounded-lg border border-red-500/35 px-2.5 py-1 text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                          >
+                            Löschen
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
