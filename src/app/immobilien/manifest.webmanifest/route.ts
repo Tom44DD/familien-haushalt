@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 export function GET() {
   return NextResponse.json(
     {
+      id: "/immobilien/auswertung",
       name: "Immobilien · WE 14",
       short_name: "Immo WE 14",
       description: "Auswertung, Cashflow und Break-even für Warthaer Str. 14",

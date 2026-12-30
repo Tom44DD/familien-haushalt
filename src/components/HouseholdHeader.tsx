@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import type { SyncStatus } from "@/hooks/useHouseholdSync";
 import { HouseholdMember } from "@/types/household";
 
@@ -30,6 +31,9 @@ export function HouseholdHeader({
 }: HouseholdHeaderProps) {
   const activeMember =
     members.find((m) => m.id === activeUserId) ?? members[0] ?? null;
+  const showImmoLink =
+    activeMember?.name === "Tom" &&
+    (parentUnlocked || lockProfileSwitcher);
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
@@ -96,6 +100,14 @@ export function HouseholdHeader({
               </button>
             )}
           </>
+        )}
+        {showImmoLink && (
+          <Link
+            href="/immobilien/auswertung"
+            className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs font-medium text-amber-200 transition hover:bg-amber-400/20"
+          >
+            Immobilien WE 14
+          </Link>
         )}
         {showSignOut && (
           <button
