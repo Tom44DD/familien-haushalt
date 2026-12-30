@@ -44,6 +44,7 @@ export interface EconomicsViewRow {
   journal_land_registry_eur?: number;
   active_monthly_payment_eur: number;
   remaining_debt_eur: number;
+  operating_months?: number;
 }
 
 export interface LoanRecord {
@@ -71,13 +72,64 @@ const eurCompact = new Intl.NumberFormat("de-DE", {
   maximumFractionDigits: 0,
 });
 
+function toFiniteNumber(value: unknown, fallback = 0): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : fallback;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+  return fallback;
+}
+
+function normalizeEconomicsRow(row: EconomicsViewRow | null): EconomicsViewRow | null {
+  if (!row) return null;
+  const rawIncome = toFiniteNumber(row.operating_income_eur);
+  const rawExpense = toFiniteNumber(row.operating_expense_eur);
+  const income = rawIncome > 25000 ? rawIncome / 12 : rawIncome;
+  const expense = rawExpense > 25000 ? rawExpense / 12 : rawExpense;
+  return {
+    ...row,
+    operating_income_eur: income,
+    operating_expense_eur: expense,
+    operating_net_eur: income - expense,
+    journal_capex_eur: toFiniteNumber(row.journal_capex_eur),
+    active_monthly_payment_eur: toFiniteNumber(row.active_monthly_payment_eur),
+    remaining_debt_eur: toFiniteNumber(row.remaining_debt_eur),
+  };
+}
+
+function inferOperatingMonths(
+  row: EconomicsViewRow | null,
+  purchaseDate: string | null | undefined,
+  asOfDate: Date
+): number {
+  if (
+    row &&
+    typeof row.operating_months === "number" &&
+    Number.isFinite(row.operating_months) &&
+    row.operating_months > 0
+  ) {
+    return row.operating_months;
+  }
+  if (!purchaseDate) return 5;
+  const start = new Date(purchaseDate);
+  if (Number.isNaN(start.getTime())) return 5;
+  const monthsElapsed =
+    (asOfDate.getUTCFullYear() - start.getUTCFullYear()) * 12 +
+    (asOfDate.getUTCMonth() - start.getUTCMonth()) +
+    1;
+  return Math.max(1, monthsElapsed);
+}
+
 export function EconomicsClient({
   initialProperty,
   initialEconomics,
   loans: initialLoans,
 }: Props) {
   const [property, setProperty] = useState<PropertyRecord | null>(initialProperty);
-  const [economicsRow, setEconomicsRow] = useState<EconomicsViewRow | null>(initialEconomics);
+  const [economicsRow, setEconomicsRow] = useState<EconomicsViewRow | null>(() =>
+    normalizeEconomicsRow(initialEconomics)
+  );
   const [loans, setLoans] = useState<LoanRecord[]>(initialLoans);
   const [refreshing, setRefreshing] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -98,41 +150,76 @@ export function EconomicsClient({
   const propertyId = property?.id ?? null;
 
   const refreshEconomicsFromApi = useCallback(
-    async (targetPropertyId?: string | null) => {
-      setRefreshing(true);
-      try {
-        const res = await fetch("/api/immo/economics", { cache: "no-store" });
-        if (!res.ok) return;
-        const data = await res.json().catch(() => null);
-        if (!data) return;
+  async (targetPropertyId?: string | null) => {
+    setRefreshing(true);
+    try {
+      const res = await fetch("/api/immo/economics", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (!data) return;
 
-        const activeId = targetPropertyId ?? propertyId;
+      const activeId = targetPropertyId ?? propertyId;
 
-        const props = Array.isArray(data.properties) ? (data.properties as PropertyRecord[]) : [];
-        const matchedProp =
-          (activeId ? props.find((p) => p.id === activeId) : undefined) ?? props[0] ?? null;
-        if (matchedProp) setProperty(matchedProp);
+      const props = Array.isArray(data.properties) ? (data.properties as PropertyRecord[]) : [];
+      const matchedProp =
+        (activeId ? props.find((p) => p.id === activeId) : undefined) ?? props[0] ?? null;
+      if (matchedProp) setProperty(matchedProp);
 
-        const rows = Array.isArray(data.economics) ? (data.economics as EconomicsViewRow[]) : [];
-        const matched =
-          (activeId ? rows.find((r) => r.property_id === activeId) : undefined) ?? rows[0] ?? null;
-        if (matched) setEconomicsRow(matched);
+      const rows = Array.isArray(data.economics) ? (data.economics as EconomicsViewRow[]) : [];
+      const matched =
+        (activeId ? rows.find((r) => r.property_id === activeId) : undefined) ?? rows[0] ?? null;
+      if (matched) setEconomicsRow(normalizeEconomicsRow(matched));
 
-        if (Array.isArray(data.loans)) {
-          setLoans(data.loans as LoanRecord[]);
+      if (Array.isArray(data.loans)) {
+        const nextLoans = data.loans as LoanRecord[];
+        const activeRate = nextLoans
+          .filter((l) => l.is_active)
+          .reduce((s, l) => s + toFiniteNumber(l.monthly_payment_eur), 0);
+
+        if (matched) {
+          const months = inferOperatingMonths(
+            matched,
+            matchedProp?.purchase_date ?? property?.purchase_date,
+            new Date()
+          );
+          const rawInc = toFiniteNumber(matched.operating_income_eur);
+          const rawExp = toFiniteNumber(matched.operating_expense_eur);
+          const monthlyInc = rawInc > 25000 ? rawInc / 12 : rawInc / months;
+          const monthlyExp = rawExp > 25000 ? rawExp / 12 : rawExp / months;
+          setEconomicsRow({
+            ...matched,
+            operating_months: months,
+            operating_income_eur: monthlyInc,
+            operating_expense_eur: monthlyExp,
+            operating_net_eur: monthlyInc - monthlyExp,
+            active_monthly_payment_eur: activeRate,
+          });
         }
-      } finally {
-        setRefreshing(false);
+        setLoans(nextLoans);
       }
-    },
-    [propertyId]
+    } finally {
+      setRefreshing(false);
+    }
+  },
+  [propertyId, property?.purchase_date]
+);
+
+  const activeLoans = useMemo(() => loans.filter((l) => l.is_active), [loans]);
+  const debtSourceLoans = activeLoans.length > 0 ? activeLoans : loans;
+
+  const loanRateSum = useMemo(
+    () => activeLoans.reduce((s, l) => s + toFiniteNumber(l.monthly_payment_eur), 0),
+    [activeLoans]
   );
 
-  const activeLoans = loans.filter((l) => l.is_active);
-  const loanRateSum = activeLoans.reduce((s, l) => s + Number(l.monthly_payment_eur || 0), 0);
-  const loanDebtSum = loans.reduce(
-    (s, l) => s + Number(l.remaining_debt_eur ?? l.principal_eur ?? 0),
-    0
+  // Restschuld wird serverseitig in wirtschaftlichkeit/page.tsx amortisiert; hier nur summieren
+  const loanDebtSum = useMemo(
+    () =>
+      debtSourceLoans.reduce(
+        (s, l) => s + toFiniteNumber(l.remaining_debt_eur ?? l.principal_eur),
+        0
+      ),
+    [debtSourceLoans]
   );
 
   const fixedUntilMonths = useMemo(() => {
@@ -149,36 +236,49 @@ export function EconomicsClient({
     return diff > 0 ? diff : 0;
   }, [activeLoans]);
 
-  const opIncome = (economicsRow?.operating_income_eur ?? 0) * (1 - vacancyPct / 100);
-  const opExpense = economicsRow?.operating_expense_eur ?? 0;
-  const journalCapexEur = Number(economicsRow?.journal_capex_eur ?? 0);
+  const operatingMonths = useMemo(
+    () => inferOperatingMonths(economicsRow, property?.purchase_date, new Date()),
+    [economicsRow, property?.purchase_date]
+  );
+
+  const monthlyOpIncome =
+    toFiniteNumber(economicsRow?.operating_income_eur) * (1 - vacancyPct / 100);
+  const monthlyOpExpense = toFiniteNumber(economicsRow?.operating_expense_eur);
+  const journalCapexEur = toFiniteNumber(economicsRow?.journal_capex_eur);
 
   const summary = useMemo(
     () =>
       calculatePropertyEconomics({
-        purchasePriceEur: property?.purchase_price_eur ?? 0,
-        brokerEur: property?.broker_eur ?? 0,
-        notaryEur: property?.notary_eur ?? 0,
-        landRegistryEur: property?.land_registry_eur ?? 0,
-        transferTaxEur: property?.transfer_tax_eur ?? 0,
-        initialRenovationEur: property?.initial_renovation_eur ?? 0,
-        equityInvestedEur: property?.equity_invested_eur ?? 0,
-        buildingSharePct: property?.building_share_pct ?? 80,
-        afaRatePct: property?.afa_rate_pct ?? 2,
+        purchasePriceEur: toFiniteNumber(property?.purchase_price_eur),
+        brokerEur: toFiniteNumber(property?.broker_eur),
+        notaryEur: toFiniteNumber(property?.notary_eur),
+        landRegistryEur: toFiniteNumber(property?.land_registry_eur),
+        transferTaxEur: toFiniteNumber(property?.transfer_tax_eur),
+        initialRenovationEur: toFiniteNumber(property?.initial_renovation_eur),
+        equityInvestedEur: toFiniteNumber(property?.equity_invested_eur),
+        buildingSharePct: toFiniteNumber(property?.building_share_pct, 80),
+        afaRatePct: toFiniteNumber(property?.afa_rate_pct, 2),
         estimatedValueEur: property?.estimated_value_eur ?? null,
-        operatingIncomeEur: opIncome,
-        operatingExpenseEur: opExpense,
+        operatingIncomeEur: monthlyOpIncome,
+        operatingExpenseEur: monthlyOpExpense,
         journalCapexEur,
         activeMonthlyPaymentEur: loanRateSum,
         remainingDebtEur: loanDebtSum,
       }),
-    [property, opIncome, opExpense, journalCapexEur, loanRateSum, loanDebtSum]
+    [
+      property,
+      monthlyOpIncome,
+      monthlyOpExpense,
+      journalCapexEur,
+      loanRateSum,
+      loanDebtSum,
+    ]
   );
 
   const valuationMetrics = useMemo(() => {
     if (!property || property.estimated_value_eur == null) return null;
-    const est = Number(property.estimated_value_eur);
-    const deltaVsPurchaseEur = est - Number(property.purchase_price_eur || 0);
+    const est = toFiniteNumber(property.estimated_value_eur);
+    const deltaVsPurchaseEur = est - toFiniteNumber(property.purchase_price_eur);
     const impliedEquityEur = est - loanDebtSum;
     const equityRatioPct = est > 0 ? (impliedEquityEur / est) * 100 : null;
     return { est, deltaVsPurchaseEur, impliedEquityEur, equityRatioPct };
@@ -186,7 +286,9 @@ export function EconomicsClient({
 
   const yearlyRows = useMemo<YearlyRow[]>(() => {
     const months = simYears * 12;
-    const baseValue = property?.estimated_value_eur ?? property?.purchase_price_eur ?? 0;
+    const baseValue = toFiniteNumber(
+      property?.estimated_value_eur ?? property?.purchase_price_eur
+    );
     const points = simulateLoanAndWealthTrajectory({
       principalEur: loanDebtSum,
       interestRatePct: simInterestPct,
@@ -197,7 +299,7 @@ export function EconomicsClient({
       annualAppreciationPct: simAppreciationPct,
       initialPropertyValueEur: baseValue > 0 ? baseValue : undefined,
       monthlyOperatingNetEur: summary.operatingNetEur,
-      equityInvestedEur: property?.equity_invested_eur ?? 0,
+      equityInvestedEur: toFiniteNumber(property?.equity_invested_eur),
     });
 
     let debt = loanDebtSum;
@@ -320,7 +422,7 @@ export function EconomicsClient({
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-operating-months={operatingMonths}>
       <KpiAndJournalBar
         summary={summary}
         economicsRow={economicsRow}

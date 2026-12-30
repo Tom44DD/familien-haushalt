@@ -28,6 +28,24 @@ interface DbRow {
 
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 
+const NON_OPERATING_TAGS = [
+  "[ek]",
+  "[ank]",
+  "[capex]",
+  "[einmalig]",
+  "[kapital]",
+  "[storno]",
+  "[grunderwerbsteuer]",
+] as const;
+
+const NON_OPERATING_CATEGORIES = new Set([
+  "grundbuchkosten",
+  "grunderwerbsteuer",
+  "notarkosten",
+  "eigenkapital",
+  "einlage",
+]);
+
 function toNum(v: number | string | null | undefined): number {
   if (v === null || v === undefined) return 0;
   if (typeof v === "string" && v.trim() === "") return 0;
@@ -47,6 +65,18 @@ function isBufferEntry(row: DbRow): boolean {
     note.includes("puffer für kleinstausgaben") ||
     category.includes("puffer")
   );
+}
+
+function isNonOperatingEntry(row: DbRow): boolean {
+  if (isBufferEntry(row)) return true;
+
+  const note = (row.note ?? "").toLowerCase();
+  const category = (row.category ?? "").trim().toLowerCase();
+
+  if (NON_OPERATING_CATEGORIES.has(category)) return true;
+  if (note.includes("grunderwerbsteuer")) return true;
+
+  return NON_OPERATING_TAGS.some((tag) => note.includes(tag));
 }
 
 function getLoanMonthlyRateEur(schedule: unknown): number {
@@ -86,10 +116,19 @@ export default async function AuswertungPage() {
 
   const rows = (data ?? []) as DbRow[];
   const bufferRows = rows.filter(isBufferEntry);
-  const operatingRows = rows.filter((r) => !isBufferEntry(r));
+  const nonOperatingRows = rows.filter(isNonOperatingEntry);
+  const operatingRows = rows.filter((r) => !isNonOperatingEntry(r));
 
   const bufferExpenseEur = bufferRows.reduce(
     (sum, r) => sum + toNum(r.expense_eur),
+    0
+  );
+  const nonOperatingExpenseEur = nonOperatingRows.reduce(
+    (sum, r) => sum + toNum(r.expense_eur),
+    0
+  );
+  const nonOperatingIncomeEur = nonOperatingRows.reduce(
+    (sum, r) => sum + toNum(r.income_eur),
     0
   );
 
@@ -122,19 +161,26 @@ export default async function AuswertungPage() {
       income: number;
       expense: number;
       allocatableExpense: number;
+      isExcluded: boolean;
       isBuffer: boolean;
     }
   >();
 
   for (const r of rows) {
     const buffer = isBufferEntry(r);
-    const mapKey = `${buffer ? "buf:" : "op:"}${r.category}`;
-    const label = buffer ? `${r.category} (Puffer/Rücklage)` : r.category;
+    const excluded = isNonOperatingEntry(r);
+    const mapKey = `${buffer ? "buf:" : excluded ? "cap:" : "op:"}${r.category}`;
+    const label = buffer
+      ? `${r.category} (Puffer/Rücklage)`
+      : excluded
+        ? `${r.category} (Anschaffung/Kapital)`
+        : r.category;
     const cur = byCategory.get(mapKey) ?? {
       label,
       income: 0,
       expense: 0,
       allocatableExpense: 0,
+      isExcluded: excluded,
       isBuffer: buffer,
     };
     const inc = toNum(r.income_eur);
@@ -153,7 +199,7 @@ export default async function AuswertungPage() {
     ...entries.map(([, v]) => Math.max(v.income, v.expense))
   );
 
-  const comparisonRows: ImmoJournalRow[] = operatingRows.map((r) => {
+  const comparisonRows: ImmoJournalRow[] = rows.map((r) => {
     const isIncome = r.entry_type === "Einnahme";
     const amountCents = isIncome
       ? toCents(toNum(r.income_eur))
@@ -193,15 +239,17 @@ export default async function AuswertungPage() {
         </div>
       </div>
 
-      {bufferRows.length > 0 && (
+      {nonOperatingRows.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-xs text-amber-200 tabular-nums">
           <span>
-            Einmalige Puffer-/Rücklagenbuchungen ({bufferRows.length}) sind aus dem
-            laufenden Eigenbeitrag ausgeklammert, bleiben aber in der Kategorieübersicht
-            und im Export sichtbar.
+            Nicht-operative Buchungen ({nonOperatingRows.length}, inkl. Puffer:{" "}
+            {bufferRows.length}) sind aus dem laufenden Eigenbeitrag ausgeklammert,
+            bleiben aber in der Kategorieübersicht und im Export sichtbar.
           </span>
           <span className="font-semibold">
-            Puffer gesamt: -{eur.format(bufferExpenseEur)}
+            Ausgeklammert: +{eur.format(nonOperatingIncomeEur)} / -
+            {eur.format(nonOperatingExpenseEur)} (Puffer:{" "}
+            {eur.format(bufferExpenseEur)})
           </span>
         </div>
       )}
@@ -231,7 +279,7 @@ export default async function AuswertungPage() {
           <div
             key={key}
             className={`space-y-3 rounded-3xl border p-5 ${
-              v.isBuffer
+              v.isExcluded
                 ? "border-amber-400/35 bg-[#161518]"
                 : "border-[#242E42] bg-[#111622]"
             }`}
@@ -239,9 +287,11 @@ export default async function AuswertungPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-slate-100">{v.label}</span>
-                {v.isBuffer && (
+                {v.isExcluded && (
                   <span className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                    Rücklage / nicht im Eigenbeitrag
+                    {v.isBuffer
+                      ? "Rücklage / nicht im Eigenbeitrag"
+                      : "Anschaffung/Kapital / nicht im Eigenbeitrag"}
                   </span>
                 )}
               </div>

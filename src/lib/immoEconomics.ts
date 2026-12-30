@@ -77,6 +77,46 @@ function nonNeg(value: number | null | undefined): number {
   return Math.max(0, value);
 }
 
+function elapsedMonths(startIso: string | null | undefined, asOf: Date): number {
+  if (!startIso) return 0;
+  const start = new Date(startIso);
+  if (Number.isNaN(start.getTime())) return 0;
+  const diff =
+    (asOf.getUTCFullYear() - start.getUTCFullYear()) * 12 +
+    (asOf.getUTCMonth() - start.getUTCMonth());
+  return Math.max(0, diff);
+}
+
+export function calculateAmortizedDebtAsOf(params: {
+  principalEur: number;
+  fallbackRemainingDebtEur: number;
+  interestRatePct: number;
+  monthlyPaymentEur: number;
+  startDateIso?: string | null;
+  asOfDate?: Date;
+}): number {
+  const principal = nonNeg(params.principalEur);
+  const fallback = nonNeg(params.fallbackRemainingDebtEur);
+  const payment = nonNeg(params.monthlyPaymentEur);
+  const months = elapsedMonths(params.startDateIso, params.asOfDate ?? new Date());
+
+  if (principal <= 0 || payment <= 0 || months <= 0) {
+    return fallback > 0 ? fallback : principal;
+  }
+
+  const monthlyRate = nonNeg(params.interestRatePct) / 100 / 12;
+  let debt = principal;
+
+  for (let i = 0; i < months; i++) {
+    const interest = debt * monthlyRate;
+    const principalRepaid = Math.max(0, payment - interest);
+    debt = Math.max(0, debt - principalRepaid);
+    if (debt === 0) break;
+  }
+
+  return round2(Math.min(debt, fallback > 0 ? fallback : debt));
+}
+
 export function calculatePropertyEconomics(
   input: PropertyEconomicsInput
 ): PropertyEconomicsSummary {

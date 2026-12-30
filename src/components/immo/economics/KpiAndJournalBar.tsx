@@ -1,19 +1,10 @@
 "use client";
 
+import type { PropertyEconomicsSummary } from "@/lib/immoEconomics";
 import type { EconomicsViewRow } from "../EconomicsClient";
 
-export interface EconomicsSummary {
-  totalAcquisitionCostEur: number;
-  incidentalPurchaseCostEur: number;
-  netEquityValueEur: number | null;
-  loanToValuePct: number | null;
-  annualCashflowAfterDebtEur: number;
-  annualAfaEstimateEur: number;
-  operatingNetEur: number;
-}
-
 interface Props {
-  summary: EconomicsSummary;
+  summary: PropertyEconomicsSummary;
   economicsRow: EconomicsViewRow | null;
   loanDebtSum: number;
   loanRateSum: number;
@@ -57,7 +48,7 @@ export function KpiAndJournalBar({
           </p>
         </div>
         <div className="rounded-2xl border border-[#242E42] bg-[#111622] p-4">
-          <p className="text-xs text-slate-400">Restschuld Darlehen</p>
+          <p className="text-xs text-slate-400">Restschuld Darlehen (fortgeschr.)</p>
           <p className="mt-1 text-xl font-semibold text-amber-300 tabular-nums">
             {eur.format(loanDebtSum)}
           </p>
@@ -75,7 +66,7 @@ export function KpiAndJournalBar({
           </p>
         </div>
         <div className="rounded-2xl border border-[#242E42] bg-[#111622] p-4">
-          <p className="text-xs text-slate-400">Cashflow nach Rate (Jahr)</p>
+          <p className="text-xs text-slate-400">Cashflow nach Rate (Jahr · Ø)</p>
           <p
             className={`mt-1 text-xl font-semibold tabular-nums ${
               summary.annualCashflowAfterDebtEur >= 0 ? "text-emerald-300" : "text-red-300"
