@@ -19,8 +19,8 @@ type SubscribeRequestBody = {
 };
 
 function getServiceClient() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
+  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
   if (!supabaseUrl || !serviceKey) return null;
   return createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -28,17 +28,17 @@ function getServiceClient() {
 }
 
 async function verifyBearerIfPresent(req: Request): Promise<boolean> {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
   const authHeader = req.headers.get("authorization");
+  if (!authHeader) return true;
 
-  if (!authHeader?.startsWith("Bearer ")) {
-    return true;
-  }
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  if (!match) return false;
 
+  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim();
+  const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "").trim();
   if (!supabaseUrl || !anonKey) return true;
 
-  const token = authHeader.slice("Bearer ".length).trim();
+  const token = match[1].trim();
   if (!token) return false;
 
   const authClient = createClient(supabaseUrl, anonKey, {
@@ -81,7 +81,8 @@ export async function POST(req: Request) {
   }
 
   if (action === "unsubscribe") {
-    const endpoint = body.endpoint?.trim() || body.subscription?.endpoint?.trim();
+    const endpoint =
+      body.endpoint?.trim() || body.subscription?.endpoint?.trim();
     if (!endpoint) {
       return NextResponse.json({ error: "Missing endpoint" }, { status: 400 });
     }
@@ -90,6 +91,7 @@ export async function POST(req: Request) {
       .from("push_subscriptions")
       .delete()
       .eq("endpoint", endpoint)
+      .eq("household_id", householdId)
       .eq("member_id", memberId);
 
     if (error) {
@@ -111,6 +113,7 @@ export async function POST(req: Request) {
   }
 
   const userAgent = req.headers.get("user-agent") ?? null;
+  const nowIso = new Date().toISOString();
 
   const { error } = await supabase.from("push_subscriptions").upsert(
     {
@@ -121,7 +124,7 @@ export async function POST(req: Request) {
       p256dh,
       auth,
       user_agent: userAgent,
-      updated_at: new Date().toISOString(),
+      updated_at: nowIso,
     },
     { onConflict: "endpoint" }
   );
@@ -130,5 +133,26 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  return NextResponse.json({ ok: true, action: "subscribed" });
+  // Verwaiste Endpoints desselben Members/Haushalts entfernen, falls ein Gerät neu subscribed hat
+  const { error: cleanupError } = await supabase
+    .from("push_subscriptions")
+    .delete()
+    .eq("household_id", householdId)
+    .eq("member_id", memberId)
+    .neq("endpoint", endpoint);
+
+  if (cleanupError) {
+    console.warn("[push/subscribe] stale member endpoint cleanup failed", {
+      householdId,
+      memberId,
+      error: cleanupError.message,
+    });
+  }
+
+  return NextResponse.json({
+    ok: true,
+    action: "subscribed",
+    householdId,
+    memberId,
+  });
 }

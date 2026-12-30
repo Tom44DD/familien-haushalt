@@ -13,6 +13,11 @@ self.addEventListener("push", (event) => {
       ? payload.title.trim()
       : "Familien-Haushalt";
 
+  const tag =
+    typeof payload.tag === "string" && payload.tag.trim()
+      ? payload.tag.trim()
+      : `household-${Date.now()}`;
+
   const options = {
     body:
       typeof payload.body === "string" && payload.body.trim()
@@ -26,11 +31,8 @@ self.addEventListener("push", (event) => {
       typeof payload.badge === "string" && payload.badge.trim()
         ? payload.badge.trim()
         : "/icon-192.png",
-    tag:
-      typeof payload.tag === "string" && payload.tag.trim()
-        ? payload.tag.trim()
-        : undefined,
-    renotify: Boolean(payload.renotify),
+    tag,
+    renotify: payload.renotify !== undefined ? Boolean(payload.renotify) : true,
     data: {
       url:
         typeof payload.url === "string" && payload.url.trim()
