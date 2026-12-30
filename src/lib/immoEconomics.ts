@@ -2,6 +2,7 @@
 
 export interface PropertyEconomicsInput {
   purchasePriceEur: number;
+  furnitureEur?: number;
   brokerEur?: number;
   notaryEur?: number;
   landRegistryEur?: number;
@@ -121,6 +122,9 @@ export function calculatePropertyEconomics(
   input: PropertyEconomicsInput
 ): PropertyEconomicsSummary {
   const purchasePrice = nonNeg(input.purchasePriceEur);
+  const furnitureEur = nonNeg(input.furnitureEur);
+  const buildingPurchasePriceEur = Math.max(0, purchasePrice - furnitureEur);
+
   const broker = nonNeg(input.brokerEur);
   const notary = nonNeg(input.notaryEur);
   const landRegistry = nonNeg(input.landRegistryEur);
@@ -139,8 +143,8 @@ export function calculatePropertyEconomics(
   const afaRate = Math.min(100, Math.max(0, input.afaRatePct)) / 100;
 
   const afaSourceEur = input.includeIncidentalInAfa
-    ? totalAcquisitionCostEur
-    : purchasePrice;
+    ? Math.max(0, totalAcquisitionCostEur - furnitureEur)
+    : buildingPurchasePriceEur;
   const afaBaseEur = round2(afaSourceEur * buildingShare);
   const annualAfaEstimateEur = round2(afaBaseEur * afaRate);
   const monthlyAfaEstimateEur = round2(annualAfaEstimateEur / 12);

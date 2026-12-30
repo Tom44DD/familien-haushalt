@@ -121,6 +121,11 @@ export default async function WirtschaftlichkeitPage() {
 
   const now = new Date();
   const loans: LoanRecord[] = rawLoans.map((loan) => {
+    const persistedRemainingDebt =
+      loan.remaining_debt_eur != null && Number.isFinite(Number(loan.remaining_debt_eur))
+        ? toNum(loan.remaining_debt_eur)
+        : null;
+
     const startDateIso = loan.start_month
       ? /^\d{4}-\d{2}$/.test(loan.start_month)
         ? `${loan.start_month}-01`
@@ -141,7 +146,9 @@ export default async function WirtschaftlichkeitPage() {
 
     return {
       ...loan,
-      remaining_debt_eur: loan.is_active ? computedDebt : fallback,
+      remaining_debt_eur: loan.is_active
+        ? (persistedRemainingDebt ?? computedDebt)
+        : fallback,
     };
   });
 

@@ -22,6 +22,7 @@ export interface PropertyRecord {
   address: string | null;
   purchase_date: string | null;
   purchase_price_eur: number;
+  furniture_eur?: number | null;
   broker_eur: number;
   notary_eur: number;
   land_registry_eur: number;
@@ -150,59 +151,60 @@ export function EconomicsClient({
   const propertyId = property?.id ?? null;
 
   const refreshEconomicsFromApi = useCallback(
-  async (targetPropertyId?: string | null) => {
-    setRefreshing(true);
-    try {
-      const res = await fetch("/api/immo/economics", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json().catch(() => null);
-      if (!data) return;
+    async (targetPropertyId?: string | null) => {
+      setRefreshing(true);
+      try {
+        const res = await fetch("/api/immo/economics", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!data) return;
 
-      const activeId = targetPropertyId ?? propertyId;
+        const activeId = targetPropertyId ?? propertyId;
 
-      const props = Array.isArray(data.properties) ? (data.properties as PropertyRecord[]) : [];
-      const matchedProp =
-        (activeId ? props.find((p) => p.id === activeId) : undefined) ?? props[0] ?? null;
-      if (matchedProp) setProperty(matchedProp);
+        const props = Array.isArray(data.properties) ? (data.properties as PropertyRecord[]) : [];
+        const matchedProp =
+          (activeId ? props.find((p) => p.id === activeId) : undefined) ?? props[0] ?? null;
+        if (matchedProp) setProperty(matchedProp);
 
-      const rows = Array.isArray(data.economics) ? (data.economics as EconomicsViewRow[]) : [];
-      const matched =
-        (activeId ? rows.find((r) => r.property_id === activeId) : undefined) ?? rows[0] ?? null;
-      if (matched) setEconomicsRow(normalizeEconomicsRow(matched));
+        const rows = Array.isArray(data.economics) ? (data.economics as EconomicsViewRow[]) : [];
+        const matched =
+          (activeId ? rows.find((r) => r.property_id === activeId) : undefined) ?? rows[0] ?? null;
 
-      if (Array.isArray(data.loans)) {
-        const nextLoans = data.loans as LoanRecord[];
-        const activeRate = nextLoans
-          .filter((l) => l.is_active)
-          .reduce((s, l) => s + toFiniteNumber(l.monthly_payment_eur), 0);
+        const nextLoans = Array.isArray(data.loans) ? (data.loans as LoanRecord[]) : null;
+        if (nextLoans) {
+          const activeRate = nextLoans
+            .filter((l) => l.is_active)
+            .reduce((s, l) => s + toFiniteNumber(l.monthly_payment_eur), 0);
 
-        if (matched) {
-          const months = inferOperatingMonths(
-            matched,
-            matchedProp?.purchase_date ?? property?.purchase_date,
-            new Date()
-          );
-          const rawInc = toFiniteNumber(matched.operating_income_eur);
-          const rawExp = toFiniteNumber(matched.operating_expense_eur);
-          const monthlyInc = rawInc > 25000 ? rawInc / 12 : rawInc / months;
-          const monthlyExp = rawExp > 25000 ? rawExp / 12 : rawExp / months;
-          setEconomicsRow({
-            ...matched,
-            operating_months: months,
-            operating_income_eur: monthlyInc,
-            operating_expense_eur: monthlyExp,
-            operating_net_eur: monthlyInc - monthlyExp,
-            active_monthly_payment_eur: activeRate,
-          });
+          if (matched) {
+            const months = inferOperatingMonths(
+              matched,
+              matchedProp?.purchase_date ?? property?.purchase_date,
+              new Date()
+            );
+            const rawInc = toFiniteNumber(matched.operating_income_eur);
+            const rawExp = toFiniteNumber(matched.operating_expense_eur);
+            const monthlyInc = rawInc > 25000 ? rawInc / 12 : rawInc / months;
+            const monthlyExp = rawExp > 25000 ? rawExp / 12 : rawExp / months;
+            setEconomicsRow({
+              ...matched,
+              operating_months: months,
+              operating_income_eur: monthlyInc,
+              operating_expense_eur: monthlyExp,
+              operating_net_eur: monthlyInc - monthlyExp,
+              active_monthly_payment_eur: activeRate,
+            });
+          }
+          setLoans(nextLoans);
+        } else if (matched) {
+          setEconomicsRow(normalizeEconomicsRow(matched));
         }
-        setLoans(nextLoans);
+      } finally {
+        setRefreshing(false);
       }
-    } finally {
-      setRefreshing(false);
-    }
-  },
-  [propertyId, property?.purchase_date]
-);
+    },
+    [propertyId, property?.purchase_date]
+  );
 
   const activeLoans = useMemo(() => loans.filter((l) => l.is_active), [loans]);
   const debtSourceLoans = activeLoans.length > 0 ? activeLoans : loans;
@@ -212,7 +214,6 @@ export function EconomicsClient({
     [activeLoans]
   );
 
-  // Restschuld wird serverseitig in wirtschaftlichkeit/page.tsx amortisiert; hier nur summieren
   const loanDebtSum = useMemo(
     () =>
       debtSourceLoans.reduce(
@@ -250,6 +251,7 @@ export function EconomicsClient({
     () =>
       calculatePropertyEconomics({
         purchasePriceEur: toFiniteNumber(property?.purchase_price_eur),
+        furnitureEur: toFiniteNumber(property?.furniture_eur),
         brokerEur: toFiniteNumber(property?.broker_eur),
         notaryEur: toFiniteNumber(property?.notary_eur),
         landRegistryEur: toFiniteNumber(property?.land_registry_eur),
@@ -380,6 +382,7 @@ export function EconomicsClient({
               address: "Warthaer Str. 14, Dresden",
               purchase_date: "2026-08-01",
               purchase_price_eur: 0,
+              furniture_eur: 0,
               broker_eur: 0,
               notary_eur: field === "notary_eur" ? value : 0,
               land_registry_eur: field === "land_registry_eur" ? value : 0,

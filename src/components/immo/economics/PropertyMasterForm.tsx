@@ -20,6 +20,7 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
   const [address, setAddress] = useState(property?.address ?? "Warthaer Str. 14, Dresden");
   const [purchaseDate, setPurchaseDate] = useState(property?.purchase_date ?? "2026-08-01");
   const [purchasePrice, setPurchasePrice] = useState(String(property?.purchase_price_eur ?? 0));
+  const [furniture, setFurniture] = useState(String(property?.furniture_eur ?? 0));
   const [broker, setBroker] = useState(String(property?.broker_eur ?? 0));
   const [notary, setNotary] = useState(String(property?.notary_eur ?? 0));
   const [landRegistry, setLandRegistry] = useState(String(property?.land_registry_eur ?? 0));
@@ -39,6 +40,7 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
     onFeedback(null);
 
     try {
+      const furnitureEur = num(furniture);
       const res = await fetch("/api/immo/economics", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -49,6 +51,7 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
           address: address || null,
           purchaseDate: purchaseDate || null,
           purchasePriceEur: num(purchasePrice),
+          furnitureEur,
           brokerEur: num(broker),
           notaryEur: num(notary),
           landRegistryEur: num(landRegistry),
@@ -75,6 +78,7 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
         address: address || null,
         purchase_date: purchaseDate || null,
         purchase_price_eur: num(purchasePrice),
+        furniture_eur: furnitureEur,
         broker_eur: num(broker),
         notary_eur: num(notary),
         land_registry_eur: num(landRegistry),
@@ -135,6 +139,14 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
         />
       </label>
       <label className="space-y-1 text-xs text-slate-300">
+        <span>Inventar / Einrichtung (€)</span>
+        <input
+          value={furniture}
+          onChange={(e) => setFurniture(e.target.value)}
+          className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
+        />
+      </label>
+      <label className="space-y-1 text-xs text-slate-300">
         <span>Makler (€)</span>
         <input
           value={broker}
@@ -142,6 +154,7 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
           className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
         />
       </label>
+
       <label className="space-y-1 text-xs text-slate-300">
         <span>Notar (€)</span>
         <input
@@ -150,7 +163,6 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
           className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
         />
       </label>
-
       <label className="space-y-1 text-xs text-slate-300">
         <span>Grundbuch (€)</span>
         <input
@@ -167,6 +179,7 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
           className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
         />
       </label>
+
       <label className="space-y-1 text-xs text-slate-300">
         <span>Anfängliche Renovierung (€)</span>
         <input
@@ -175,7 +188,6 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
           className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
         />
       </label>
-
       <label className="space-y-1 text-xs text-slate-300">
         <span>Eingesetztes Eigenkapital (€)</span>
         <input
@@ -192,6 +204,7 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
           className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
         />
       </label>
+
       <label className="space-y-1 text-xs text-slate-300">
         <span>AfA-Satz (% p.a.)</span>
         <input
@@ -200,8 +213,7 @@ export function PropertyMasterForm({ property, feedback, onSaved, onFeedback }: 
           className="w-full rounded-xl border border-[#242E42] bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 tabular-nums"
         />
       </label>
-
-      <label className="space-y-1 text-xs text-slate-300 md:col-span-2">
+      <label className="space-y-1 text-xs text-slate-300">
         <span>Geschätzter Marktwert (€, optional)</span>
         <input
           value={estimatedValue}
