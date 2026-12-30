@@ -9,6 +9,8 @@ import {
 
 export const dynamic = "force-dynamic";
 
+type ExportProfile = "tax_advisor" | "utility_settlement";
+
 interface DbJournalRow {
   id: string;
   booking_date: string;
@@ -49,6 +51,10 @@ function isReceiptMissingRow(row: DbJournalRow): boolean {
   return isReceiptRequiredRow(row) && !hasReceipt;
 }
 
+function parseExportProfile(raw: string | null): ExportProfile {
+  return raw === "utility_settlement" ? "utility_settlement" : "tax_advisor";
+}
+
 export async function GET(req: NextRequest) {
   const session = await getVerifiedImmoSession();
   if (!session) {
@@ -57,10 +63,12 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const format = searchParams.get("format") === "datev" ? "datev" : "csv";
+  const profile = parseExportProfile(searchParams.get("profile"));
   const year = searchParams.get("year");
   const status = searchParams.get("status");
   const entryType = searchParams.get("entryType");
   const category = searchParams.get("category");
+  const allocatableParam = searchParams.get("allocatable");
   const receiptRequiredParam = searchParams.get("receiptRequired");
   const receiptMissingParam = searchParams.get("receiptMissing");
   const q = searchParams.get("q")?.trim().toLowerCase() ?? "";
@@ -94,6 +102,9 @@ export async function GET(req: NextRequest) {
     if (category && category !== "all") {
       query = query.eq("category", category);
     }
+    if (allocatableParam === "true" || profile === "utility_settlement") {
+      query = query.eq("allocatable", true);
+    }
     return query;
   };
 
@@ -112,8 +123,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  let dbRows = ((data ?? []) as unknown) as DbJournalRow[];
+  let dbRows = (data ?? []) as unknown as DbJournalRow[];
 
+  if (profile === "utility_settlement") {
+    dbRows = dbRows.filter((r) => Boolean(r.allocatable));
+  }
   if (receiptRequiredParam === "true") {
     dbRows = dbRows.filter((r) => isReceiptRequiredRow(r));
   }
@@ -154,12 +168,18 @@ export async function GET(req: NextRequest) {
   });
 
   const stamp = new Date().toISOString().slice(0, 10);
-  const rawPayload = format === "datev" ? buildImmoDatevCsv(rows) : buildImmoCsv(rows);
-  const payload = rawPayload.startsWith("\uFEFF") ? rawPayload : `\uFEFF${rawPayload}`;
+  const rawPayload =
+  format === "datev"
+    ? buildImmoDatevCsv(rows, { profile })
+    : buildImmoCsv(rows, { profile });
+  const payload = rawPayload.startsWith("\uFEFF")
+    ? rawPayload
+    : `\uFEFF${rawPayload}`;
+  const profileSlug = profile === "utility_settlement" ? "nebenkosten" : "steuerberater";
   const filename =
     format === "datev"
-      ? `warthaer-14-we14-datev-${stamp}.csv`
-      : `warthaer-14-we14-journal-${stamp}.csv`;
+      ? `warthaer-14-we14-${profileSlug}-datev-${stamp}.csv`
+      : `warthaer-14-we14-${profileSlug}-journal-${stamp}.csv`;
 
   return new NextResponse(payload, {
     status: 200,

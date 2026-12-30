@@ -1,4 +1,3 @@
-// src/app/api/immo/economics/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getVerifiedImmoSession } from "@/lib/immoAuth";
@@ -23,6 +22,7 @@ const PropertyUpsertSchema = z.object({
   afaRatePct: z.number().finite().min(0).max(100).default(2),
   estimatedValueEur: z.number().finite().min(0).max(50_000_000).nullable().optional(),
   valueUpdatedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  recordValuationHistory: z.boolean().optional().default(true),
 });
 
 export async function GET() {
@@ -55,9 +55,12 @@ export async function GET() {
     supabase
       .schema("immo")
       .from("property_valuations")
-      .select("id, property_id, valuation_date, estimated_value_eur, source, note")
+      .select(
+        "id, property_id, valued_at, estimated_value_eur, source, improvement_note, created_at"
+      )
       .eq("owner_user_id", session.userId)
-      .order("valuation_date", { ascending: false })
+      .order("valued_at", { ascending: false })
+      .order("created_at", { ascending: false })
       .limit(24),
   ]);
 
@@ -94,6 +97,46 @@ export async function POST(req: NextRequest) {
   const supabase = getSupabaseServer();
   const nowIso = new Date().toISOString();
 
+  let targetPropertyId: string | null = d.id ?? null;
+
+  if (d.id) {
+    const { data: existingProp, error: lookupError } = await supabase
+      .schema("immo")
+      .from("properties")
+      .select("id, owner_user_id")
+      .eq("id", d.id)
+      .maybeSingle();
+
+    if (lookupError) {
+      return NextResponse.json({ error: lookupError.message }, { status: 500 });
+    }
+    if (!existingProp) {
+      return NextResponse.json({ error: "Objekt nicht gefunden." }, { status: 404 });
+    }
+    if (existingProp.owner_user_id !== session.userId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+  } else {
+    const { data: slugProp, error: slugLookupError } = await supabase
+      .schema("immo")
+      .from("properties")
+      .select("id")
+      .eq("owner_user_id", session.userId)
+      .eq("slug", d.slug)
+      .maybeSingle();
+
+    if (slugLookupError) {
+      return NextResponse.json({ error: slugLookupError.message }, { status: 500 });
+    }
+    targetPropertyId = slugProp?.id ?? null;
+  }
+
+  const hasEstimatedValue = d.estimatedValueEur !== undefined;
+  const normalizedEstimatedValue =
+    d.estimatedValueEur === null || d.estimatedValueEur === 0
+      ? null
+      : (d.estimatedValueEur ?? null);
+
   const row = {
     ...(d.id ? { id: d.id } : {}),
     owner_user_id: session.userId,
@@ -110,9 +153,10 @@ export async function POST(req: NextRequest) {
     equity_invested_eur: d.equityInvestedEur,
     building_share_pct: d.buildingSharePct,
     afa_rate_pct: d.afaRatePct,
-    estimated_value_eur: d.estimatedValueEur ?? null,
-    value_updated_at:
-      d.valueUpdatedAt ?? (d.estimatedValueEur != null ? nowIso.slice(0, 10) : null),
+    estimated_value_eur: normalizedEstimatedValue,
+    value_updated_at: normalizedEstimatedValue !== null
+      ? (d.valueUpdatedAt ?? nowIso.slice(0, 10))
+      : null,
     updated_at: nowIso,
   };
 
@@ -121,29 +165,50 @@ export async function POST(req: NextRequest) {
     .from("properties")
     .upsert(row, { onConflict: "owner_user_id,slug" })
     .select("*")
-    .single();
+    .maybeSingle();
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
+  if (!property) {
+    return NextResponse.json({ error: "Objekt konnte nicht gespeichert werden." }, { status: 404 });
+  }
 
-  if (typeof d.estimatedValueEur === "number" && d.estimatedValueEur > 0) {
+  const effectivePropertyId = property.id ?? targetPropertyId;
+
+  if (hasEstimatedValue && normalizedEstimatedValue === null && effectivePropertyId) {
+    const { error: valClearError } = await supabase
+      .schema("immo")
+      .from("property_valuations")
+      .delete()
+      .eq("owner_user_id", session.userId)
+      .eq("property_id", effectivePropertyId);
+
+    if (valClearError) {
+      return NextResponse.json({ error: valClearError.message }, { status: 500 });
+    }
+  } else if (
+    d.recordValuationHistory &&
+    typeof normalizedEstimatedValue === "number" &&
+    normalizedEstimatedValue > 0 &&
+    effectivePropertyId
+  ) {
     const valuationDate = d.valueUpdatedAt ?? nowIso.slice(0, 10);
     const { data: latestVals, error: valLookupError } = await supabase
       .schema("immo")
       .from("property_valuations")
-      .select("id, valuation_date, estimated_value_eur")
+      .select("id, valued_at, estimated_value_eur")
       .eq("owner_user_id", session.userId)
-      .eq("property_id", property.id)
-      .order("valuation_date", { ascending: false })
-      .order("id", { ascending: false })
+      .eq("property_id", effectivePropertyId)
+      .order("valued_at", { ascending: false })
+      .order("created_at", { ascending: false })
       .limit(1);
 
     const latest = !valLookupError ? latestVals?.[0] : null;
     const isDuplicate =
       latest &&
-      latest.valuation_date === valuationDate &&
-      Number(latest.estimated_value_eur) === d.estimatedValueEur;
+      latest.valued_at === valuationDate &&
+      Number(latest.estimated_value_eur) === normalizedEstimatedValue;
 
     if (!isDuplicate) {
       const { error: valInsertError } = await supabase
@@ -151,11 +216,11 @@ export async function POST(req: NextRequest) {
         .from("property_valuations")
         .insert({
           owner_user_id: session.userId,
-          property_id: property.id,
-          valuation_date: valuationDate,
-          estimated_value_eur: d.estimatedValueEur,
+          property_id: effectivePropertyId,
+          valued_at: valuationDate,
+          estimated_value_eur: normalizedEstimatedValue,
           source: "manual",
-          note: "Aktualisierung über Wirtschaftlichkeits-Seite",
+          improvement_note: "Aktualisierung über Wirtschaftlichkeits-Seite",
         });
 
       if (valInsertError) {

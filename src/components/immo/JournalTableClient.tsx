@@ -56,6 +56,8 @@ type FilterMode =
   | "Belegpflicht"
   | "OhneBeleg";
 
+type ExportProfile = "tax_advisor" | "utility_settlement";
+
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 const deDate = new Intl.DateTimeFormat("de-DE", {
   day: "2-digit",
@@ -117,6 +119,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
   const router = useRouter();
   const [rows, setRows] = useState<ImmoJournalRow[]>(initialRows);
   const [filter, setFilter] = useState<FilterMode>("ALL");
+  const [exportProfile, setExportProfile] = useState<ExportProfile>("tax_advisor");
   const [query, setQuery] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -148,6 +151,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
       if (filter === "Offen" && row.status !== "Offen") return false;
       if (filter === "Belegpflicht" && !isReceiptRequired(row)) return false;
       if (filter === "OhneBeleg" && !isReceiptMissing(row)) return false;
+      if (exportProfile === "utility_settlement" && !row.allocatable) return false;
       if (!q) return true;
       return (
         row.doc_ref.toLowerCase().includes(q) ||
@@ -157,7 +161,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
         (row.receipt_name ?? "").toLowerCase().includes(q)
       );
     });
-  }, [rows, filter, query]);
+  }, [rows, filter, exportProfile, query]);
 
   const groups = useMemo<JournalGroup[]>(() => {
     const map = new Map<string, ImmoJournalRow[]>();
@@ -227,6 +231,10 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
 
   const exportUrl = useMemo(() => {
     const params = new URLSearchParams();
+    params.set("profile", exportProfile);
+    if (exportProfile === "utility_settlement") {
+      params.set("allocatable", "true");
+    }
     if (filter === "Einnahme" || filter === "Ausgabe") {
       params.set("entryType", filter);
     }
@@ -244,7 +252,7 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
     }
     const qs = params.toString();
     return qs ? `/api/immo/journal/export?${qs}` : "/api/immo/journal/export";
-  }, [filter, query]);
+  }, [exportProfile, filter, query]);
 
   function toggleGroup(key: string) {
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -673,6 +681,15 @@ export function JournalTableClient({ initialRows }: { initialRows: ImmoJournalRo
             placeholder="Suche nach Beleg, WG-Zimmer, Notiz…"
             className="w-64 rounded-xl border border-[#242E42] bg-[#111622] px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
           />
+          <select
+            aria-label="Export-Profil"
+            value={exportProfile}
+            onChange={(e) => setExportProfile(e.target.value as ExportProfile)}
+            className="rounded-xl border border-[#242E42] bg-[#111622] px-3 py-1.5 text-xs font-semibold text-slate-200 focus:border-amber-400 focus:outline-none"
+          >
+            <option value="tax_advisor">Steuerberater (DATEV)</option>
+            <option value="utility_settlement">Nebenkosten / WG</option>
+          </select>
           <a
             href={exportUrl}
             className="rounded-xl border border-[#242E42] bg-[#111622] px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-amber-400/50 hover:bg-[#171E2E]"

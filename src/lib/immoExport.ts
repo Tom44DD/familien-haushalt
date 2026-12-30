@@ -1,3 +1,5 @@
+export type ImmoExportProfile = "tax_advisor" | "utility_settlement";
+
 export interface ImmoJournalRow {
   id: string;
   entry_date: string;
@@ -11,6 +13,10 @@ export interface ImmoJournalRow {
   receipt_name: string | null;
   receipt_required?: boolean;
   receipt_missing?: boolean;
+}
+
+export interface ImmoExportOptions {
+  profile?: ImmoExportProfile;
 }
 
 function escapeCsvField(value: string | number | boolean | null | undefined): string {
@@ -54,6 +60,16 @@ function resolveReceiptMissing(row: ImmoJournalRow): boolean {
   return resolveReceiptRequired(row) && !hasReceipt;
 }
 
+function resolveRowsForProfile(
+  rows: ImmoJournalRow[],
+  profile: ImmoExportProfile
+): ImmoJournalRow[] {
+  if (profile === "utility_settlement") {
+    return rows.filter((row) => Boolean(row.allocatable));
+  }
+  return rows;
+}
+
 function mapAccount(row: ImmoJournalRow): { account: string; contraAccount: string } {
   const cat = row.category.toLowerCase();
   if (row.entry_type === "income") {
@@ -77,8 +93,15 @@ function mapAccount(row: ImmoJournalRow): { account: string; contraAccount: stri
   return { account: "6800", contraAccount: "1200" };
 }
 
-export function buildImmoCsv(rows: ImmoJournalRow[]): string {
+export function buildImmoCsv(
+  rows: ImmoJournalRow[],
+  options: ImmoExportOptions = {}
+): string {
+  const profile: ImmoExportProfile = options.profile ?? "tax_advisor";
+  const scopedRows = resolveRowsForProfile(rows, profile);
+
   const headers = [
+    "Exportprofil",
     "Datum",
     "Belegnr",
     "Typ",
@@ -92,10 +115,11 @@ export function buildImmoCsv(rows: ImmoJournalRow[]): string {
     "Notiz",
   ];
 
-  const lines = rows.map((row) => {
+  const lines = scopedRows.map((row) => {
     const required = resolveReceiptRequired(row);
     const missing = resolveReceiptMissing(row);
     return [
+      escapeCsvField(profile),
       escapeCsvField(formatGermanDate(row.entry_date)),
       escapeCsvField(row.reference ?? ""),
       escapeCsvField(row.entry_type === "income" ? "Einnahme" : "Ausgabe"),
@@ -113,7 +137,13 @@ export function buildImmoCsv(rows: ImmoJournalRow[]): string {
   return `\uFEFF${[headers.join(";"), ...lines].join("\r\n")}`;
 }
 
-export function buildImmoDatevCsv(rows: ImmoJournalRow[]): string {
+export function buildImmoDatevCsv(
+  rows: ImmoJournalRow[],
+  options: ImmoExportOptions = {}
+): string {
+  const profile: ImmoExportProfile = options.profile ?? "tax_advisor";
+  const scopedRows = resolveRowsForProfile(rows, profile);
+
   const headers = [
     "Umsatz (ohne Soll/Haben-Kz)",
     "Soll/Haben-Kennzeichen",
@@ -126,9 +156,10 @@ export function buildImmoDatevCsv(rows: ImmoJournalRow[]): string {
     "Belegpflicht",
     "Belegstatus",
     "Belegdatei",
+    "Exportprofil",
   ];
 
-  const lines = rows.map((row) => {
+  const lines = scopedRows.map((row) => {
     const { account, contraAccount } = mapAccount(row);
     const required = resolveReceiptRequired(row);
     const missing = resolveReceiptMissing(row);
@@ -157,6 +188,7 @@ export function buildImmoDatevCsv(rows: ImmoJournalRow[]): string {
       escapeCsvField(required ? "1" : "0"),
       escapeCsvField(receiptStatus),
       escapeCsvField(row.receipt_name ?? ""),
+      escapeCsvField(profile),
     ].join(";");
   });
 

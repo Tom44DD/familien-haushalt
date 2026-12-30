@@ -26,6 +26,8 @@ export interface ProjectionParams {
 
 interface Props extends ProjectionParams {
   yearlyRows: YearlyRow[];
+  valuationDeltaEur?: number | null;
+  currentEquityRatioPct?: number | null;
   onChangeParams: (next: Partial<ProjectionParams>) => void;
 }
 
@@ -51,8 +53,16 @@ export function WealthProjectionSection({
   annualSpecialRepaymentEur,
   marginalTaxRatePct,
   reservePerSqmMonthEur,
+  valuationDeltaEur = null,
+  currentEquityRatioPct = null,
   onChangeParams,
 }: Props) {
+  const lastRow = yearlyRows.length > 0 ? yearlyRows[yearlyRows.length - 1] : null;
+  const postFixedYear = useMemo(
+    () => yearlyRows.find((r) => r.isPostFixedRate)?.year ?? null,
+    [yearlyRows]
+  );
+
   const chartGeometry = useMemo(() => {
     if (yearlyRows.length === 0) return null;
     const width = 820;
@@ -124,104 +134,194 @@ export function WealthProjectionSection({
 
   return (
     <section className="space-y-4 rounded-3xl border border-[#242E42] bg-[#111622] p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h2 className="text-base font-semibold text-slate-100">
-          Langfrist-Projektion (Tilgung, Zinsbindung &amp; Vermögen)
-        </h2>
-        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
-          <label className="flex items-center gap-2">
-            <span>Horizont: {simYears} J.</span>
-            <input
-              type="range"
-              min={5}
-              max={35}
-              value={simYears}
-              onChange={(e) => onChangeParams({ simYears: Number(e.target.value) })}
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Zins: {simInterestPct.toFixed(1)} %</span>
-            <input
-              type="range"
-              min={0.5}
-              max={8}
-              step={0.1}
-              value={simInterestPct}
-              onChange={(e) => onChangeParams({ simInterestPct: Number(e.target.value) })}
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Anschlusszins: {simFollowUpInterestPct.toFixed(1)} %</span>
-            <input
-              type="range"
-              min={0.5}
-              max={8}
-              step={0.1}
-              value={simFollowUpInterestPct}
-              onChange={(e) =>
-                onChangeParams({ simFollowUpInterestPct: Number(e.target.value) })
-              }
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Wertentwicklung: {simAppreciationPct.toFixed(1)} %</span>
-            <input
-              type="range"
-              min={-2}
-              max={5}
-              step={0.1}
-              value={simAppreciationPct}
-              onChange={(e) => onChangeParams({ simAppreciationPct: Number(e.target.value) })}
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Leerstand: {vacancyPct} %</span>
-            <input
-              type="range"
-              min={0}
-              max={25}
-              step={1}
-              value={vacancyPct}
-              onChange={(e) => onChangeParams({ vacancyPct: Number(e.target.value) })}
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Sondertilgung/J.: {eur.format(annualSpecialRepaymentEur)}</span>
-            <input
-              type="range"
-              min={0}
-              max={15000}
-              step={500}
-              value={annualSpecialRepaymentEur}
-              onChange={(e) =>
-                onChangeParams({ annualSpecialRepaymentEur: Number(e.target.value) })
-              }
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Grenzsteuersatz: {marginalTaxRatePct} %</span>
-            <input
-              type="range"
-              min={0}
-              max={45}
-              step={1}
-              value={marginalTaxRatePct}
-              onChange={(e) => onChangeParams({ marginalTaxRatePct: Number(e.target.value) })}
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span>Rücklage/M: {eur.format(reservePerSqmMonthEur)}</span>
-            <input
-              type="range"
-              min={0}
-              max={500}
-              step={25}
-              value={reservePerSqmMonthEur}
-              onChange={(e) => onChangeParams({ reservePerSqmMonthEur: Number(e.target.value) })}
-            />
-          </label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-slate-100">
+            Langfrist-Projektion (Tilgung, Zinsbindung &amp; Vermögen)
+          </h2>
+          {postFixedYear !== null && (
+            <p className="text-xs text-amber-300/90">
+              Anschlussfinanzierung greift ab Jahr {postFixedYear} ({simFollowUpInterestPct.toFixed(1)} %).
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+          {valuationDeltaEur !== null && (
+            <span
+              className={`rounded-full border px-2.5 py-0.5 font-medium ${
+                valuationDeltaEur >= 0
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+              }`}
+            >
+              Delta Kaufpreis: {valuationDeltaEur >= 0 ? "+" : ""}
+              {eur.format(valuationDeltaEur)}
+            </span>
+          )}
+          {currentEquityRatioPct !== null && (
+            <span className="rounded-full border border-[#242E42] bg-[#0B0F17] px-2.5 py-0.5 text-amber-300">
+              EK-Quote: {currentEquityRatioPct.toFixed(1)} %
+            </span>
+          )}
         </div>
       </div>
+
+      <div className="grid gap-3 rounded-2xl border border-[#242E42] bg-[#0B0F17] p-4 text-xs text-slate-300 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="min-w-0 space-y-1">
+          <div className="flex justify-between tabular-nums">
+            <span>Horizont</span>
+            <span className="text-slate-100">{simYears} J.</span>
+          </div>
+          <input
+            type="range"
+            min={5}
+            max={35}
+            value={simYears}
+            onChange={(e) => onChangeParams({ simYears: Number(e.target.value) })}
+            className="w-full"
+          />
+        </label>
+        <label className="min-w-0 space-y-1">
+          <div className="flex justify-between tabular-nums">
+            <span>Zins</span>
+            <span className="text-slate-100">{simInterestPct.toFixed(1)} %</span>
+          </div>
+          <input
+            type="range"
+            min={0.5}
+            max={8}
+            step={0.1}
+            value={simInterestPct}
+            onChange={(e) => onChangeParams({ simInterestPct: Number(e.target.value) })}
+            className="w-full"
+          />
+        </label>
+        <label className="min-w-0 space-y-1">
+          <div className="flex justify-between tabular-nums">
+            <span>Anschlusszins</span>
+            <span className="text-slate-100">{simFollowUpInterestPct.toFixed(1)} %</span>
+          </div>
+          <input
+            type="range"
+            min={0.5}
+            max={8}
+            step={0.1}
+            value={simFollowUpInterestPct}
+            onChange={(e) =>
+              onChangeParams({ simFollowUpInterestPct: Number(e.target.value) })
+            }
+            className="w-full"
+          />
+        </label>
+        <label className="min-w-0 space-y-1">
+          <div className="flex justify-between tabular-nums">
+            <span>Wertentwicklung</span>
+            <span className="text-slate-100">{simAppreciationPct.toFixed(1)} %</span>
+          </div>
+          <input
+            type="range"
+            min={-2}
+            max={5}
+            step={0.1}
+            value={simAppreciationPct}
+            onChange={(e) => onChangeParams({ simAppreciationPct: Number(e.target.value) })}
+            className="w-full"
+          />
+        </label>
+        <label className="min-w-0 space-y-1">
+          <div className="flex justify-between tabular-nums">
+            <span>Leerstand</span>
+            <span className="text-slate-100">{vacancyPct} %</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={25}
+            step={1}
+            value={vacancyPct}
+            onChange={(e) => onChangeParams({ vacancyPct: Number(e.target.value) })}
+            className="w-full"
+          />
+        </label>
+        <label className="min-w-0 space-y-1">
+          <div className="flex justify-between tabular-nums">
+            <span>Sondertilgung/J.</span>
+            <span className="text-slate-100">{eur.format(annualSpecialRepaymentEur)}</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={15000}
+            step={500}
+            value={annualSpecialRepaymentEur}
+            onChange={(e) =>
+              onChangeParams({ annualSpecialRepaymentEur: Number(e.target.value) })
+            }
+            className="w-full"
+          />
+        </label>
+        <label className="min-w-0 space-y-1">
+          <div className="flex justify-between tabular-nums">
+            <span>Grenzsteuersatz</span>
+            <span className="text-slate-100">{marginalTaxRatePct} %</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={45}
+            step={1}
+            value={marginalTaxRatePct}
+            onChange={(e) => onChangeParams({ marginalTaxRatePct: Number(e.target.value) })}
+            className="w-full"
+          />
+        </label>
+        <label className="min-w-0 space-y-1">
+          <div className="flex justify-between tabular-nums">
+            <span>Rücklage/M</span>
+            <span className="text-slate-100">{eur.format(reservePerSqmMonthEur)}</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={500}
+            step={25}
+            value={reservePerSqmMonthEur}
+            onChange={(e) => onChangeParams({ reservePerSqmMonthEur: Number(e.target.value) })}
+            className="w-full"
+          />
+        </label>
+      </div>
+
+      {lastRow && (
+        <div className="grid gap-3 text-xs sm:grid-cols-4">
+          <div className="rounded-2xl border border-[#242E42] bg-[#0B0F17] px-4 py-3">
+            <span className="text-slate-400">Restschuld (J{lastRow.year})</span>
+            <p className="mt-0.5 font-semibold text-amber-300 tabular-nums">
+              {eur.format(lastRow.remainingDebtEur)}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#242E42] bg-[#0B0F17] px-4 py-3">
+            <span className="text-slate-400">Objektwert (J{lastRow.year})</span>
+            <p className="mt-0.5 font-semibold text-emerald-300 tabular-nums">
+              {lastRow.estimatedValueEur !== null ? eur.format(lastRow.estimatedValueEur) : "—"}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#242E42] bg-[#0B0F17] px-4 py-3">
+            <span className="text-slate-400">Nettovermögen (J{lastRow.year})</span>
+            <p className="mt-0.5 font-semibold text-slate-100 tabular-nums">
+              {lastRow.netWorthEur !== null ? eur.format(lastRow.netWorthEur) : "—"}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#242E42] bg-[#0B0F17] px-4 py-3">
+            <span className="text-slate-400">Kum. Cashflow (J{lastRow.year})</span>
+            <p className="mt-0.5 font-semibold text-slate-100 tabular-nums">
+              {lastRow.cumulativeCashflowEur !== null
+                ? eur.format(lastRow.cumulativeCashflowEur)
+                : "—"}
+            </p>
+          </div>
+        </div>
+      )}
 
       {chartGeometry && (
         <div className="rounded-2xl border border-[#242E42] bg-[#0B0F17] p-4">

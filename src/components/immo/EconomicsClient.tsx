@@ -65,6 +65,12 @@ interface Props {
   loans: LoanRecord[];
 }
 
+const eurCompact = new Intl.NumberFormat("de-DE", {
+  style: "currency",
+  currency: "EUR",
+  maximumFractionDigits: 0,
+});
+
 export function EconomicsClient({
   initialProperty,
   initialEconomics,
@@ -100,8 +106,14 @@ export function EconomicsClient({
         const data = await res.json().catch(() => null);
         if (!data) return;
 
-        const rows = Array.isArray(data.economics) ? (data.economics as EconomicsViewRow[]) : [];
         const activeId = targetPropertyId ?? propertyId;
+
+        const props = Array.isArray(data.properties) ? (data.properties as PropertyRecord[]) : [];
+        const matchedProp =
+          (activeId ? props.find((p) => p.id === activeId) : undefined) ?? props[0] ?? null;
+        if (matchedProp) setProperty(matchedProp);
+
+        const rows = Array.isArray(data.economics) ? (data.economics as EconomicsViewRow[]) : [];
         const matched =
           (activeId ? rows.find((r) => r.property_id === activeId) : undefined) ?? rows[0] ?? null;
         if (matched) setEconomicsRow(matched);
@@ -162,6 +174,15 @@ export function EconomicsClient({
       }),
     [property, opIncome, opExpense, journalCapexEur, loanRateSum, loanDebtSum]
   );
+
+  const valuationMetrics = useMemo(() => {
+    if (!property || property.estimated_value_eur == null) return null;
+    const est = Number(property.estimated_value_eur);
+    const deltaVsPurchaseEur = est - Number(property.purchase_price_eur || 0);
+    const impliedEquityEur = est - loanDebtSum;
+    const equityRatioPct = est > 0 ? (impliedEquityEur / est) * 100 : null;
+    return { est, deltaVsPurchaseEur, impliedEquityEur, equityRatioPct };
+  }, [property, loanDebtSum]);
 
   const yearlyRows = useMemo<YearlyRow[]>(() => {
     const months = simYears * 12;
@@ -309,6 +330,38 @@ export function EconomicsClient({
         onRefresh={() => void refreshEconomicsFromApi(propertyId)}
         onApplyJournalValue={handleApplyJournalValue}
       />
+
+      {valuationMetrics && (
+        <div className="grid gap-3 rounded-2xl border border-[#242E42] bg-[#111622] px-5 py-3.5 text-xs sm:grid-cols-3">
+          <div>
+            <span className="text-slate-400">Marktwert vs. Kaufpreis</span>
+            <p
+              className={`mt-0.5 font-semibold tabular-nums ${
+                valuationMetrics.deltaVsPurchaseEur >= 0
+                  ? "text-emerald-300"
+                  : "text-rose-300"
+              }`}
+            >
+              {valuationMetrics.deltaVsPurchaseEur >= 0 ? "+" : ""}
+              {eurCompact.format(valuationMetrics.deltaVsPurchaseEur)}
+            </p>
+          </div>
+          <div>
+            <span className="text-slate-400">Geschätztes Eigenkapital</span>
+            <p className="mt-0.5 font-semibold text-slate-100 tabular-nums">
+              {eurCompact.format(valuationMetrics.impliedEquityEur)}
+            </p>
+          </div>
+          <div>
+            <span className="text-slate-400">Eigenkapitalquote (Marktwert)</span>
+            <p className="mt-0.5 font-semibold text-amber-300 tabular-nums">
+              {valuationMetrics.equityRatioPct !== null
+                ? `${valuationMetrics.equityRatioPct.toFixed(1)} %`
+                : "—"}
+            </p>
+          </div>
+        </div>
+      )}
 
       <LoansSection
         propertyId={propertyId}

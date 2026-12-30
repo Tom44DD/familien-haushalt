@@ -13,6 +13,34 @@ export const dynamic = "force-dynamic";
 
 const UuidSchema = z.string().uuid();
 
+function sanitizeReceiptName(raw: string): string {
+  const cleaned = raw.replace(/[\r\n/\\]/g, "_").trim();
+  return cleaned.slice(0, 180) || "beleg";
+}
+
+function hasValidMagicBytes(buf: Buffer, mime: string): boolean {
+  if (mime === "application/pdf") {
+    return buf.subarray(0, 5).equals(Buffer.from("%PDF-"));
+  }
+  if (mime === "image/jpeg") {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mime === "image/png") {
+    return (
+      buf.length >= 8 &&
+      buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    );
+  }
+  if (mime === "image/webp") {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).equals(Buffer.from("RIFF")) &&
+      buf.subarray(8, 12).equals(Buffer.from("WEBP"))
+    );
+  }
+  return false;
+}
+
 export async function GET(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -39,7 +67,6 @@ export async function GET(
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
-
   if (!entry?.receipt_path) {
     return NextResponse.json({ error: "Beleg nicht gefunden" }, { status: 404 });
   }
@@ -47,7 +74,7 @@ export async function GET(
   const { data: signed, error: signError } = await supabase.storage
     .from(IMMO_RECEIPT_BUCKET)
     .createSignedUrl(entry.receipt_path, 120, {
-      download: entry.receipt_name ?? true,
+      download: entry.receipt_name ? sanitizeReceiptName(entry.receipt_name) : true,
     });
 
   if (signError || !signed?.signedUrl) {
@@ -93,6 +120,14 @@ export async function POST(
     );
   }
 
+  const buffer = Buffer.from(await file.arrayBuffer());
+  if (!hasValidMagicBytes(buffer, file.type)) {
+    return NextResponse.json(
+      { error: "Dateiinhalt passt nicht zum MIME-Typ" },
+      { status: 400 }
+    );
+  }
+
   const supabase = getSupabaseServer();
   const { data: existing, error: fetchError } = await supabase
     .schema("immo")
@@ -105,13 +140,12 @@ export async function POST(
   if (fetchError) {
     return NextResponse.json({ error: fetchError.message }, { status: 500 });
   }
-
   if (!existing) {
     return NextResponse.json({ error: "Buchung nicht gefunden" }, { status: 404 });
   }
 
-  const storagePath = buildReceiptStoragePath(session.userId, id, file.name);
-  const buffer = Buffer.from(await file.arrayBuffer());
+  const safeName = sanitizeReceiptName(file.name);
+  const storagePath = buildReceiptStoragePath(session.userId, id, safeName);
 
   const { error: uploadError } = await supabase.storage
     .from(IMMO_RECEIPT_BUCKET)
@@ -129,7 +163,7 @@ export async function POST(
     .from("journal_entries")
     .update({
       receipt_path: storagePath,
-      receipt_name: file.name,
+      receipt_name: safeName,
       receipt_mime: file.type,
       receipt_size: file.size,
       receipt_uploaded_at: new Date().toISOString(),
@@ -137,11 +171,14 @@ export async function POST(
     .eq("id", id)
     .eq("owner_user_id", session.userId)
     .select("id, receipt_path, receipt_name, receipt_mime, receipt_size, receipt_uploaded_at")
-    .single();
+    .maybeSingle();
 
-  if (updateError) {
+  if (updateError || !updated) {
     await supabase.storage.from(IMMO_RECEIPT_BUCKET).remove([storagePath]);
-    return NextResponse.json({ error: updateError.message }, { status: 500 });
+    return NextResponse.json(
+      { error: updateError?.message ?? "Beleg konnte nicht verknüpft werden" },
+      { status: updateError ? 500 : 404 }
+    );
   }
 
   const oldPath = existing.receipt_path;
@@ -187,22 +224,8 @@ export async function DELETE(
   if (fetchError) {
     return NextResponse.json({ error: fetchError.message }, { status: 500 });
   }
-
   if (!existing) {
     return NextResponse.json({ error: "Buchung nicht gefunden" }, { status: 404 });
-  }
-
-  if (existing.receipt_path) {
-    const { error: storageError } = await supabase.storage
-      .from(IMMO_RECEIPT_BUCKET)
-      .remove([existing.receipt_path]);
-
-    if (storageError) {
-      return NextResponse.json(
-        { error: `Storage cleanup failed: ${storageError.message}` },
-        { status: 500 }
-      );
-    }
   }
 
   const { error: updateError } = await supabase
@@ -220,6 +243,19 @@ export async function DELETE(
 
   if (updateError) {
     return NextResponse.json({ error: updateError.message }, { status: 500 });
+  }
+
+  if (existing.receipt_path) {
+    const { error: storageError } = await supabase.storage
+      .from(IMMO_RECEIPT_BUCKET)
+      .remove([existing.receipt_path]);
+
+    if (storageError) {
+      console.warn(
+        "[DELETE /api/immo/journal/[id]/receipt] storage cleanup failed:",
+        storageError.message
+      );
+    }
   }
 
   return NextResponse.json({ ok: true });
