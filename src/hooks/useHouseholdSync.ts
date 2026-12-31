@@ -17,7 +17,7 @@ import {
 } from "@/types/household";
 
 const STORAGE_KEY = "familien_haushalt_v2";
-const WRITE_SETTLE_MS = 2500;
+const WRITE_SETTLE_MS = 5000;
 
 export type SyncStatus = "local" | "syncing" | "live" | "error";
 
@@ -129,10 +129,11 @@ function mergeMembersPreservingBalances(
   });
 }
 
-function mergeTasksPreservingStreak(
+function mergeTasksPreservingLocalState(
   incomingTasks: ChoreTask[],
   fallbackTasks: ChoreTask[],
-  preferLocalStreak: boolean
+  preferLocalState: boolean,
+  dirtyTaskIds: Set<string>
 ): ChoreTask[] {
   if (fallbackTasks.length === 0) {
     return incomingTasks;
@@ -141,43 +142,67 @@ function mergeTasksPreservingStreak(
   const fallbackById = new Map(fallbackTasks.map((t) => [t.id, t]));
   return incomingTasks.map((task) => {
     const prev = fallbackById.get(task.id);
-    if (!prev?.streak?.enabled) return task;
+    if (!prev) return task;
 
-    if (!task.streak?.enabled) {
-      return { ...task, streak: prev.streak };
-    }
+    const isDirty = dirtyTaskIds.has(task.id);
+    const prevUpdatedMs = Date.parse(prev.updatedAt ?? "");
+    const incomingUpdatedMs = Date.parse(task.updatedAt ?? "");
+    const localIsNewer =
+      Number.isFinite(prevUpdatedMs) &&
+      (!Number.isFinite(incomingUpdatedMs) || prevUpdatedMs > incomingUpdatedMs);
 
-    const incomingCount = Number(task.streak.count) || 0;
-    const prevCount = Number(prev.streak.count) || 0;
-    const incomingDate = task.streak.lastApprovedDate ?? "";
-    const prevDate = prev.streak.lastApprovedDate ?? "";
+    const keepLocalStatus =
+      isDirty || (preferLocalState && localIsNewer);
 
-    const localIsNewer = prevDate > incomingDate;
-    const shouldKeepLocalStreak =
-      (preferLocalStreak && incomingCount < prevCount) ||
-      (localIsNewer && incomingCount <= prevCount);
+    const mergedStreak = (() => {
+      if (!prev.streak?.enabled) return task.streak;
+      if (!task.streak?.enabled) return prev.streak;
 
-    if (shouldKeepLocalStreak) {
-      return {
-        ...task,
-        streak: {
+      const incomingCount = Number(task.streak.count) || 0;
+      const prevCount = Number(prev.streak.count) || 0;
+      const incomingDate = task.streak.lastApprovedDate ?? "";
+      const prevDate = prev.streak.lastApprovedDate ?? "";
+
+      const localStreakIsNewer = prevDate > incomingDate;
+      const shouldKeepLocalStreak =
+        isDirty ||
+        (preferLocalState && incomingCount < prevCount) ||
+        (localStreakIsNewer && incomingCount <= prevCount);
+
+      if (shouldKeepLocalStreak) {
+        return {
           ...prev.streak,
           ...task.streak,
           count: Math.max(incomingCount, prevCount),
           lastApprovedDate: prevDate || incomingDate || undefined,
-        },
+        };
+      }
+      return task.streak;
+    })();
+
+    if (keepLocalStatus) {
+      return {
+        ...task,
+        status: prev.status,
+        skippedDate: prev.skippedDate,
+        updatedAt: prev.updatedAt,
+        streak: mergedStreak,
       };
     }
 
-    return task;
+    return {
+      ...task,
+      streak: mergedStreak,
+    };
   });
 }
 
 function mergePreservingExtras(
   incoming: HouseholdState,
   fallback: HouseholdState,
-  preferLocalBalances = false,
-  trustIncomingWishGoals = true
+  preferLocalState = false,
+  trustIncomingWishGoals = true,
+  dirtyTaskIds: Set<string> = new Set()
 ): HouseholdState {
   const cleaned = sanitizeHouseholdState(incoming) ?? incoming;
   const fallbackGoals = sanitizeWishGoals(fallback.wishGoals, fallback.wishGoal);
@@ -192,19 +217,20 @@ function mergePreservingExtras(
   const mergedMembers = mergeMembersPreservingBalances(
     cleaned.members ?? [],
     fallback.members ?? [],
-    preferLocalBalances
+    preferLocalState
   );
 
-  const mergedTasks = mergeTasksPreservingStreak(
+  const mergedTasks = mergeTasksPreservingLocalState(
     cleaned.tasks ?? [],
     fallback.tasks ?? [],
-    preferLocalBalances
+    preferLocalState,
+    dirtyTaskIds
   );
 
   const cleanedPause = cleaned as HouseholdStateWithGlobalPause;
   const fallbackPause = fallback as HouseholdStateWithGlobalPause;
   const keepGlobalPause =
-    preferLocalBalances &&
+    preferLocalState &&
     Boolean(fallbackPause.streakPaused) &&
     cleanedPause.streakPaused === undefined &&
     cleanedPause.streakPausedUntil === undefined;
@@ -224,7 +250,7 @@ function mergePreservingExtras(
     streakGoals: mergeStreakGoalsPreservingExtras(
       cleaned.streakGoals ?? (incoming as HouseholdState).streakGoals,
       fallback.streakGoals,
-      preferLocalBalances
+      preferLocalState
     ),
     customTemplates:
       cleaned.customTemplates && cleaned.customTemplates.length > 0
@@ -233,6 +259,23 @@ function mergePreservingExtras(
     wishGoals: resolvedGoals,
     wishGoal: resolvedGoals.find((g) => g.active) ?? resolvedGoals[0] ?? null,
   };
+}
+
+function findChangedTaskIds(prev: HouseholdState, next: HouseholdState): string[] {
+  const prevById = new Map(prev.tasks.map((t) => [t.id, t]));
+  const changed: string[] = [];
+  for (const task of next.tasks) {
+    const oldTask = prevById.get(task.id);
+    if (
+      !oldTask ||
+      oldTask.status !== task.status ||
+      oldTask.updatedAt !== task.updatedAt ||
+      oldTask.skippedDate !== task.skippedDate
+    ) {
+      changed.push(task.id);
+    }
+  }
+  return changed;
 }
 
 export function useHouseholdSync(cloudEnabled: boolean) {
@@ -246,6 +289,7 @@ export function useHouseholdSync(cloudEnabled: boolean) {
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingWritesRef = useRef(0);
   const lastLocalWriteAtRef = useRef(0);
+  const dirtyTaskIdsRef = useRef<Set<string>>(new Set());
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const applyLocalState = useCallback((next: HouseholdState) => {
@@ -299,7 +343,7 @@ export function useHouseholdSync(cloudEnabled: boolean) {
     if (syncInFlightRef.current || pendingWritesRef.current > 0) return;
 
     const elapsedSinceWrite = Date.now() - lastLocalWriteAtRef.current;
-    if (elapsedSinceWrite < 1200) return;
+    if (elapsedSinceWrite < WRITE_SETTLE_MS) return;
 
     syncInFlightRef.current = true;
     try {
@@ -309,13 +353,14 @@ export function useHouseholdSync(cloudEnabled: boolean) {
       const remote = await fetchHouseholdFromSupabase(client);
       if (!remote || pendingWritesRef.current > 0) return;
 
-      const preferLocalBalances =
+      const preferLocalState =
         Date.now() - lastLocalWriteAtRef.current < WRITE_SETTLE_MS;
       const merged = mergePreservingExtras(
         remote,
         stateRef.current,
-        preferLocalBalances,
-        true
+        preferLocalState,
+        true,
+        dirtyTaskIdsRef.current
       );
       applyLocalState(merged);
       setSyncError("");
@@ -355,13 +400,14 @@ export function useHouseholdSync(cloudEnabled: boolean) {
           setSyncStatus("live");
           return;
         }
-        const preferLocalBalances =
+        const preferLocalState =
           Date.now() - lastLocalWriteAtRef.current < WRITE_SETTLE_MS;
         const merged = mergePreservingExtras(
           remote,
           stateRef.current,
-          preferLocalBalances,
-          true
+          preferLocalState,
+          true,
+          dirtyTaskIdsRef.current
         );
         applyLocalState(merged);
         setSyncError("");
@@ -382,7 +428,7 @@ export function useHouseholdSync(cloudEnabled: boolean) {
         if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
         reloadTimerRef.current = setTimeout(() => {
           void reloadFromCloud();
-        }, 600);
+        }, 1200);
       });
     } catch {
       // Realtime-Subscription optional bei blockiertem Socket
@@ -397,7 +443,12 @@ export function useHouseholdSync(cloudEnabled: boolean) {
 
   const commitState = useCallback(
     async (updater: (prev: HouseholdState) => HouseholdState) => {
-      const next = updater(stateRef.current);
+      const prev = stateRef.current;
+      const next = updater(prev);
+      const changedTaskIds = findChangedTaskIds(prev, next);
+      for (const id of changedTaskIds) {
+        dirtyTaskIdsRef.current.add(id);
+      }
       lastLocalWriteAtRef.current = Date.now();
       applyLocalState(next);
 
@@ -410,6 +461,9 @@ export function useHouseholdSync(cloudEnabled: boolean) {
       const runWrite = async () => {
         try {
           await upsertHouseholdToSupabase(client, stateRef.current);
+          for (const id of changedTaskIds) {
+            dirtyTaskIdsRef.current.delete(id);
+          }
           lastLocalWriteAtRef.current = Date.now();
           setSyncError("");
           setSyncStatus("live");
