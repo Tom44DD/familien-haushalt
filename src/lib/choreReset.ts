@@ -21,6 +21,16 @@ type TaskWithMeta = ChoreTask & {
   };
 };
 
+function normalizeDateKey(input?: string | null): string | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  if (match) return match[1];
+  const parsed = new Date(trimmed);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return getBerlinDateParts(parsed).dateKey;
+}
+
 function getBerlinDateParts(isoOrDate: string | Date): {
   year: number;
   month: number;
@@ -79,12 +89,13 @@ function collectSkipDates(task: TaskWithMeta): Set<string> {
   for (const list of [task.skippedDates, task.skipped_dates]) {
     if (Array.isArray(list)) {
       for (const d of list) {
-        if (typeof d === "string" && d) skipSet.add(d);
+        const key = typeof d === "string" ? normalizeDateKey(d) : null;
+        if (key) skipSet.add(key);
       }
     }
   }
-  if (task.skippedDate) skipSet.add(task.skippedDate);
-  if (task.skipped_date) skipSet.add(task.skipped_date);
+  const singleKey = normalizeDateKey(task.skippedDate ?? task.skipped_date);
+  if (singleKey) skipSet.add(singleKey);
   return skipSet;
 }
 
@@ -165,19 +176,22 @@ export function applyDueChoreResets(
       Boolean(streak?.lastResetPeriodKey) &&
       streak?.lastResetPeriodKey === currentPeriod;
 
+    const lastApprovedKey = normalizeDateKey(streak?.lastApprovedDate);
     const approvedTodayOrLater =
-      Boolean(streak?.lastApprovedDate) &&
-      String(streak?.lastApprovedDate) >= nowKey;
+      Boolean(lastApprovedKey) && String(lastApprovedKey) >= nowKey;
 
     const isPaused = Boolean(options.globalPaused || streak?.paused);
     const skippedInGap = wasSkippedInPreviousPeriod(task, referenceTime, now);
     const scheduleMode: StreakScheduleMode =
       streak?.scheduleMode ?? options.globalScheduleMode ?? "daily";
 
+    const lastApprovedPeriod = lastApprovedKey
+      ? getPeriodKey(task, new Date(`${lastApprovedKey}T12:00:00Z`))
+      : null;
+
     const wasApprovedInLastPeriod =
       task.status === "approved" ||
-      (typeof streak?.lastApprovedDate === "string" &&
-        streak.lastApprovedDate.slice(0, 7) === lastPeriod.slice(0, 7));
+      (lastApprovedPeriod !== null && lastApprovedPeriod === lastPeriod);
 
     const skipStreakReset =
       isPaused ||

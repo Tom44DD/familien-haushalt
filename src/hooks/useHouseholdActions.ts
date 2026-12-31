@@ -726,6 +726,13 @@ export function useHouseholdActions({
             return nextAfterTask;
           }
 
+          const createdTask = nextAfterTask.tasks.find(
+            (t) =>
+              t.title === template.title.trim() &&
+              t.updatedAt === now &&
+              !prev.tasks.some((p) => p.id === t.id)
+          );
+
           const existingGoals = nextAfterTask.streakGoals ?? [];
           const normalizedTitle = template.title.trim().toLowerCase();
           const alreadyExists = existingGoals.some(
@@ -746,6 +753,7 @@ export function useHouseholdActions({
           const goalPayload: StreakGoalInput = {
             title: template.title,
             targetDays,
+            ...(createdTask ? { taskId: createdTask.id } : {}),
             rewardType: goalRewardType,
             rewardAmount: goalRewardAmount,
             active: true,

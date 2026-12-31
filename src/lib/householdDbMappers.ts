@@ -377,7 +377,6 @@ export function mapRowsToHouseholdState(params: {
     type: r.type,
     amount: Number(r.amount) || 0,
     status: normalizeRedemptionStatus(r.status),
-    rejection_reason: undefined,
     rejectionReason: r.rejection_reason ?? undefined,
     createdAt: r.created_at,
   }));

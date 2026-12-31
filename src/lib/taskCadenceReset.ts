@@ -403,7 +403,12 @@ export function shouldResetTaskStreakOnDate(
 
   if (task.cadence === "custom") {
     const spanDays = getCustomIntervalSpanDays(task.recurrence);
-    return todayIdx - lastIdx > spanDays;
+    let skippedInGap = 0;
+    for (let idx = lastIdx + 1; idx < todayIdx; idx += 1) {
+      if (skipSet.has(utcDayIndexToDateKey(idx))) skippedInGap += 1;
+    }
+    const effectiveElapsedDays = Math.max(0, todayIdx - lastIdx - skippedInGap);
+    return effectiveElapsedDays > spanDays;
   }
 
   return false;

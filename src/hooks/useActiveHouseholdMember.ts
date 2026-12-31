@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { createClient } from "@supabase/supabase-js";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchLinkedMemberSession } from "@/lib/householdDb";
 import { mapEmailToMemberId } from "@/lib/householdAuthMap";
+import { getSupabaseClient } from "@/lib/supabase";
 import type { FamilyMember, Role } from "@/types/household";
 
 export interface LinkedAccountInfo {
@@ -35,20 +35,23 @@ export function useActiveHouseholdMember({
 
   useEffect(() => {
     let active = true;
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    const supabase = getSupabaseClient();
 
-    if (!sessionKey || !supabaseConfigured || !url || !anonKey) {
+    if (!sessionKey || !supabaseConfigured || !supabase) {
       return () => {
         active = false;
       };
     }
 
-    const supabase = createClient(url, anonKey);
-
     void fetchLinkedMemberSession(supabase)
       .then((linked) => {
-        if (!active || !linked) return;
+        if (!active) return;
+        if (!linked) {
+          setLinkedAccount((prev) =>
+            prev?.sessionKey === sessionKey ? null : prev
+          );
+          return;
+        }
         setLinkedAccount({
           sessionKey,
           memberId: linked.memberId,
@@ -105,7 +108,7 @@ export function useActiveHouseholdMember({
     selectedUserId,
   ]);
 
-  const clearLinkedAccount = () => setLinkedAccount(null);
+  const clearLinkedAccount = useCallback(() => setLinkedAccount(null), []);
 
   return {
     linkedAccount,

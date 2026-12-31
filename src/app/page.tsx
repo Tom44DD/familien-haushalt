@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
+import { CelebrationModal } from "@/components/CelebrationModal";
 import { ChoreTemplatesBar } from "@/components/ChoreTemplatesBar";
 import { CreateTaskForm } from "@/components/CreateTaskForm";
 import { DailyCompletionModal } from "@/components/DailyCompletionModal";
@@ -26,6 +27,10 @@ import { useHouseholdAuth } from "@/hooks/useHouseholdAuth";
 import { useHouseholdSync } from "@/hooks/useHouseholdSync";
 import { useParentPin } from "@/hooks/useParentPin";
 import { useStreakAutoReset } from "@/hooks/useStreakAutoReset";
+import {
+  type StreakGoalProgress,
+  useStreakCelebration,
+} from "@/hooks/useStreakCelebration";
 import { sanitizeWishGoals } from "@/lib/householdFormat";
 import { getBerlinTodayKey } from "@/lib/streakPause";
 import { type GoalWithPause, isTaskStreakPausedNow } from "@/lib/streakPauseState";
@@ -36,7 +41,7 @@ import {
   isLastDayOfMonth,
   isLastDayOfWeek,
 } from "@/lib/taskCadenceReset";
-import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
+import type { Cadence, ChoreTask, FamilyMember, StreakGoal } from "@/types/household";
 
 const emptySubscribe = () => () => {};
 const DEFAULT_TEMPLATE_AREA: ChoreTemplate["area"] =
@@ -116,6 +121,18 @@ function isOpenForAllTask(task: ChoreTask): boolean {
     return true;
   }
   return false;
+}
+
+function formatGoalRewardText(goal: StreakGoal): string | undefined {
+  const amount = Number(goal.rewardAmount);
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+  if (goal.rewardType === "money_eur") {
+    return `${new Intl.NumberFormat("de-DE", {
+      style: "currency",
+      currency: "EUR",
+    }).format(amount)} Bonus`;
+  }
+  return `${amount} Min. Spielzeit`;
 }
 
 export default function HomePage() {
@@ -317,6 +334,47 @@ export default function HomePage() {
     resetSignal: celebrationResetSignal,
   });
 
+  const streakCelebrationGoals = useMemo<StreakGoalProgress[]>(() => {
+    if (!mounted || !childMember || !isChildContext) return [];
+    const goals = state.streakGoals ?? [];
+    const maxTaskStreak = Math.max(
+      0,
+      ...state.tasks
+        .filter((t) => t.assigneeId === childId && t.streak?.enabled)
+        .map((t) => Number(t.streak?.count) || 0)
+    );
+    const memberStreak = Number(childMember.streakDays) || 0;
+
+    return goals.map((g) => {
+      const goalWithExtras = g as StreakGoal & {
+        milestones?: number[];
+        claimedMilestones?: number[];
+      };
+      const currentDays = Math.max(memberStreak, maxTaskStreak);
+      const targetDays = Math.max(1, Number(g.targetDays) || 7);
+
+      return {
+        id: g.id,
+        title: g.title,
+        currentDays,
+        targetDays,
+        milestones: goalWithExtras.milestones,
+        claimedMilestones: goalWithExtras.claimedMilestones,
+        completed: currentDays >= targetDays,
+        rewardText: formatGoalRewardText(g),
+      };
+    });
+  }, [mounted, childMember, isChildContext, state.streakGoals, state.tasks, childId]);
+
+  const {
+    activeCelebration: activeStreakCelebration,
+    closeCelebration: closeStreakCelebration,
+  } = useStreakCelebration({
+    memberId: childId,
+    goals: streakCelebrationGoals,
+    blockedByDailyModal: showDailyCelebration,
+  });
+
   const headerMembers = useMemo(() => {
     if (isChildAccount) {
       return members.filter((m) => m.id === activeUser.id);
@@ -459,6 +517,7 @@ export default function HomePage() {
     setEditingTaskId(null);
     setResetNotice(null);
     closeDailyCelebration();
+    closeStreakCelebration();
     setSessionOverrideUserId(null);
     clearLinkedAccount();
     pin.lockParentMode();
@@ -688,6 +747,17 @@ export default function HomePage() {
         completedCount={miaDailyTasks.length}
         skippedCount={miaSkippedTodayCount}
         onClose={closeDailyCelebration}
+      />
+
+      <CelebrationModal
+        open={Boolean(activeStreakCelebration)}
+        variant={activeStreakCelebration?.variant ?? "streak_milestone"}
+        childName={childMember?.name ?? "Mia"}
+        streakTitle={activeStreakCelebration?.streakTitle}
+        streakCount={activeStreakCelebration?.streakCount}
+        targetDays={activeStreakCelebration?.targetDays}
+        rewardText={activeStreakCelebration?.rewardText}
+        onClose={closeStreakCelebration}
       />
 
       {isParent && editingTask && (

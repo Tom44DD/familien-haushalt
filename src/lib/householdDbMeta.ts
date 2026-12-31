@@ -49,7 +49,6 @@ export type HouseholdMetaUpsertPayload = {
 const META_SELECT_STEPS = [
   "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, hidden_template_ids, deleted_template_ids, wish_goals, wish_goal, streak_goals, streak_paused, streak_pause_reason, streak_paused_at, streak_paused_until, streak_schedule_mode",
   "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, hidden_template_ids, deleted_template_ids, wish_goals, wish_goal, streak_goals",
-  "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, hidden_template_ids, wish_goals, wish_goal, streak_goals",
   "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, wish_goals, wish_goal, streak_goals",
   "id, activity_log, custom_templates, custom_reward_catalog, hidden_default_reward_ids, wish_goals, wish_goal",
   "id, activity_log, custom_templates, custom_reward_catalog, wish_goals, wish_goal",
@@ -102,6 +101,15 @@ export async function upsertHouseholdMetaRow(
   supabase: SupabaseClient,
   payload: HouseholdMetaUpsertPayload
 ): Promise<void> {
+  const isPaused = Boolean(payload.streak_paused);
+  const normalizedPayload: HouseholdMetaUpsertPayload = {
+    ...payload,
+    streak_paused: isPaused,
+    streak_pause_reason: isPaused ? payload.streak_pause_reason : null,
+    streak_paused_at: isPaused ? payload.streak_paused_at : null,
+    streak_paused_until: isPaused ? payload.streak_paused_until : null,
+  };
+
   const {
     id,
     activity_log,
@@ -118,18 +126,10 @@ export async function upsertHouseholdMetaRow(
     streak_paused_at,
     streak_paused_until,
     streak_schedule_mode,
-  } = payload;
-
-  const pausePayload = {
-    streak_paused,
-    streak_pause_reason,
-    streak_paused_at,
-    streak_paused_until,
-    streak_schedule_mode,
-  };
+  } = normalizedPayload;
 
   const candidates: Record<string, unknown>[] = [
-    payload,
+    normalizedPayload,
     {
       id,
       activity_log,
@@ -141,19 +141,11 @@ export async function upsertHouseholdMetaRow(
       wish_goals,
       wish_goal,
       streak_goals,
-      ...pausePayload,
-    },
-    {
-      id,
-      activity_log,
-      custom_templates,
-      custom_reward_catalog,
-      hidden_default_reward_ids,
-      hidden_template_ids,
-      deleted_template_ids,
-      wish_goals,
-      wish_goal,
-      streak_goals,
+      streak_paused,
+      streak_pause_reason,
+      streak_paused_at,
+      streak_paused_until,
+      streak_schedule_mode,
     },
     {
       id,

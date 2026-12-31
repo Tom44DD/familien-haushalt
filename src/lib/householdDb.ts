@@ -122,23 +122,31 @@ function mergeStreakWithRemote(
   const localDate = local.lastApprovedDate ?? "";
   const remoteDate = remote.lastApprovedDate ?? "";
 
-  if (remoteDate > localDate) {
-    return {
-      ...local,
-      count: Math.max(remote.count, local.count),
-      lastApprovedDate: remoteDate,
-    };
-  }
+  const base =
+    remoteDate > localDate
+      ? {
+          ...local,
+          enabled: remote.enabled || local.enabled,
+          count: Math.max(remote.count, local.count),
+          lastApprovedDate: remoteDate,
+        }
+      : localDate === remoteDate && localDate
+        ? {
+            ...local,
+            enabled: local.enabled || remote.enabled,
+            count: Math.max(local.count, remote.count),
+            lastApprovedDate: localDate,
+          }
+        : local;
 
-  if (localDate === remoteDate && localDate) {
-    return {
-      ...local,
-      count: Math.max(local.count, remote.count),
-      lastApprovedDate: localDate,
-    };
-  }
-
-  return local;
+  return {
+    ...base,
+    scheduleMode: local.scheduleMode ?? remote.scheduleMode,
+    paused: local.paused ?? remote.paused,
+    pauseReason: local.paused ? local.pauseReason : remote.pauseReason,
+    pausedAt: local.paused ? local.pausedAt : remote.pausedAt,
+    pausedUntil: local.paused ? local.pausedUntil : remote.pausedUntil,
+  };
 }
 
 function mergeStreakGoalPauseFields(
@@ -534,6 +542,13 @@ async function syncTableRows<TRow extends { id: string }>(
   rows: TRow[],
   deleteStale: boolean
 ): Promise<void> {
+  if (rows.length > 0) {
+    const { error: upsertError } = await supabase
+      .from(table)
+      .upsert(rows, { onConflict: "id" });
+    if (upsertError) throw upsertError;
+  }
+
   if (deleteStale) {
     const { data: existingRows, error: existingError } = await supabase
       .from(table)
@@ -552,13 +567,6 @@ async function syncTableRows<TRow extends { id: string }>(
         .in("id", staleIds);
       if (deleteError) throw deleteError;
     }
-  }
-
-  if (rows.length > 0) {
-    const { error: upsertError } = await supabase
-      .from(table)
-      .upsert(rows, { onConflict: "id" });
-    if (upsertError) throw upsertError;
   }
 }
 

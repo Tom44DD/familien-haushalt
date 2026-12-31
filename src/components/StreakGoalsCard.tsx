@@ -484,7 +484,8 @@ export function StreakGoalsCard({
                   ? Math.max(0, Math.round(goal.streakDays))
                   : undefined;
 
-            const currentCount = taskStreakCount ?? goalOwnCount ?? 0;
+            const currentCount =
+              taskStreakCount ?? goalOwnCount ?? Math.max(0, Number(child.streakDays) || 0);
 
             const goalMode = normalizeScheduleMode(
               goal.scheduleMode ?? normalizedGlobalMode

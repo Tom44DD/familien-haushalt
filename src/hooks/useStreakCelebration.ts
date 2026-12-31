@@ -22,6 +22,30 @@ export type StreakCelebrationState = {
   rewardText?: string;
 };
 
+function readCelebratedKeys(memberId: string): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(`celebrated-streaks:${memberId}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as string[];
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeCelebratedKeys(memberId: string, keys: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `celebrated-streaks:${memberId}`,
+      JSON.stringify(Array.from(keys).slice(-200))
+    );
+  } catch {
+    // Storage optional
+  }
+}
+
 export function useStreakCelebration(params: {
   memberId: string;
   goals: StreakGoalProgress[];
@@ -34,16 +58,9 @@ export function useStreakCelebration(params: {
     useState<StreakCelebrationState | null>(null);
 
   useEffect(() => {
-    const storageKey = `celebrated-streaks:${memberId}`;
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as string[];
-        seenKeysRef.current = new Set(parsed);
-      }
-    } catch {
-      // Storage optional
-    }
+    seenKeysRef.current = readCelebratedKeys(memberId);
+    queueRef.current = [];
+    setActiveCelebration(null);
   }, [memberId]);
 
   useEffect(() => {
@@ -88,20 +105,15 @@ export function useStreakCelebration(params: {
     }
 
     if (added) {
-      try {
-        window.localStorage.setItem(
-          `celebrated-streaks:${memberId}`,
-          JSON.stringify(Array.from(seenKeysRef.current).slice(-200))
-        );
-      } catch {
-        // Storage optional
-      }
+      writeCelebratedKeys(memberId, seenKeysRef.current);
     }
+  }, [goals, memberId]);
 
+  useEffect(() => {
     if (!activeCelebration && !blockedByDailyModal && queueRef.current.length > 0) {
       setActiveCelebration(queueRef.current.shift() ?? null);
     }
-  }, [goals, memberId, blockedByDailyModal, activeCelebration]);
+  }, [activeCelebration, blockedByDailyModal, goals]);
 
   const closeCelebration = () => {
     setActiveCelebration(null);
