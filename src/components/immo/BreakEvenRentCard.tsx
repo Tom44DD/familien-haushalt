@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 
 interface Props {
   currentMonthlyIncomeEur: number;
@@ -41,11 +41,26 @@ function parseBufferInput(raw: string): number {
   return round2(parsed);
 }
 
-export function BreakEvenRentCard({
+export function BreakEvenRentCard(props: Props) {
+  const normalizedPropBuffer = Math.max(
+    0,
+    round2(props.monthlyReserveBufferEur)
+  );
+
+  return (
+    <BreakEvenRentCardInner
+      key={normalizedPropBuffer}
+      {...props}
+      defaultBuffer={normalizedPropBuffer}
+    />
+  );
+}
+
+function BreakEvenRentCardInner({
   currentMonthlyIncomeEur,
   monthlyLoanRateEur,
   monthlyOperatingExpenseEur,
-  monthlyReserveBufferEur,
+  defaultBuffer,
   annualizedOperatingExpenseEur,
   lastMonthIncomeEur,
   basisMonths,
@@ -53,8 +68,7 @@ export function BreakEvenRentCard({
   hoaAndManagementFeeEur = 264.01,
   opexIncludesHoaAndFee = false,
   onSaveBuffer,
-}: Props) {
-  const defaultBuffer = Math.max(0, round2(monthlyReserveBufferEur));
+}: Props & { defaultBuffer: number }) {
   const [includeBuffer, setIncludeBuffer] = useState(true);
   const [reserveBufferEur, setReserveBufferEur] = useState(defaultBuffer);
   const [bufferDraft, setBufferDraft] = useState(String(defaultBuffer));
@@ -67,20 +81,15 @@ export function BreakEvenRentCard({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, startSaveTransition] = useTransition();
 
-  useEffect(() => {
-    const next = Math.max(0, round2(monthlyReserveBufferEur));
-    setReserveBufferEur(next);
-    setBufferDraft(String(next));
-    setSavedBufferEur(next);
-  }, [monthlyReserveBufferEur]);
-
   const hasAnnualized =
     typeof annualizedOperatingExpenseEur === "number" &&
     Number.isFinite(annualizedOperatingExpenseEur) &&
     annualizedOperatingExpenseEur > 0;
 
   const calc = useMemo(() => {
-    const rate = round2(Math.max(0, monthlyLoanRateEur) + Math.max(0, extraRateEur));
+    const rate = round2(
+      Math.max(0, monthlyLoanRateEur) + Math.max(0, extraRateEur)
+    );
     const rawOpex = Math.max(
       0,
       useAnnualizedOpex && hasAnnualized
@@ -184,7 +193,8 @@ export function BreakEvenRentCard({
             )}
             {includePrePayoutDeductions && (
               <span className="ml-2 text-slate-300">
-                (Auszahlung am Ziel: {eurExact.format(calc.expectedPayoutAtTargetEur)})
+                (Auszahlung am Ziel:{" "}
+                {eurExact.format(calc.expectedPayoutAtTargetEur)})
               </span>
             )}
             {typeof lastMonthIncomeEur === "number" &&

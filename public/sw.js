@@ -2,7 +2,10 @@ self.addEventListener("push", (event) => {
   let payload = {};
   if (event.data) {
     try {
-      payload = event.data.json();
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        payload = parsed;
+      }
     } catch {
       payload = { body: event.data.text() };
     }
@@ -17,6 +20,13 @@ self.addEventListener("push", (event) => {
     typeof payload.tag === "string" && payload.tag.trim()
       ? payload.tag.trim()
       : `household-${Date.now()}`;
+
+  const rawUrl =
+    typeof payload.url === "string" && payload.url.trim()
+      ? payload.url.trim()
+      : typeof payload?.data?.url === "string" && payload.data.url.trim()
+        ? payload.data.url.trim()
+        : "/";
 
   const options = {
     body:
@@ -34,10 +44,7 @@ self.addEventListener("push", (event) => {
     tag,
     renotify: payload.renotify !== undefined ? Boolean(payload.renotify) : true,
     data: {
-      url:
-        typeof payload.url === "string" && payload.url.trim()
-          ? payload.url.trim()
-          : payload?.data?.url || "/",
+      url: rawUrl,
     },
   };
 
@@ -46,23 +53,39 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = event.notification?.data?.url || "/";
+  const rawTarget = event.notification?.data?.url || "/";
+  const targetUrl = new URL(rawTarget, self.location.origin).toString();
 
   event.waitUntil(
-    clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (list) => {
-      for (const client of list) {
-        if ("focus" in client) {
+    clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then(async (list) => {
+        const sameOriginClient = list.find((client) => {
           try {
-            if ("navigate" in client && client.url !== targetUrl) {
-              await client.navigate(targetUrl);
+            return (
+              new URL(client.url).origin === self.location.origin &&
+              "focus" in client
+            );
+          } catch {
+            return false;
+          }
+        });
+
+        if (sameOriginClient) {
+          try {
+            if (
+              "navigate" in sameOriginClient &&
+              sameOriginClient.url !== targetUrl
+            ) {
+              await sameOriginClient.navigate(targetUrl);
             }
           } catch {
             // Fallback auf Fokus
           }
-          return client.focus();
+          return sameOriginClient.focus();
         }
-      }
-      return clients.openWindow(targetUrl);
-    })
+
+        return clients.openWindow(targetUrl);
+      })
   );
 });

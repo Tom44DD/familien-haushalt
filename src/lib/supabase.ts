@@ -1,6 +1,8 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
-let client: SupabaseClient | null = null;
+const globalForSupabase = globalThis as typeof globalThis & {
+  __familienHaushaltSupabaseClient?: SupabaseClient | null;
+};
 
 export function getSupabaseClient(): SupabaseClient | null {
   if (typeof window === "undefined") return null;
@@ -13,8 +15,13 @@ export function getSupabaseClient(): SupabaseClient | null {
 
   if (!url || !key) return null;
 
-  if (!client) {
-    client = createClient(url, key, {
+  if (!globalForSupabase.__familienHaushaltSupabaseClient) {
+    globalForSupabase.__familienHaushaltSupabaseClient = createClient(url, key, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
       realtime: {
         params: {
           eventsPerSecond: 10,
@@ -23,7 +30,7 @@ export function getSupabaseClient(): SupabaseClient | null {
     });
   }
 
-  return client;
+  return globalForSupabase.__familienHaushaltSupabaseClient;
 }
 
 export function getSupabaseServer(): SupabaseClient {

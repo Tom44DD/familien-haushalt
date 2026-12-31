@@ -6,6 +6,7 @@ import { resolveLoginIdentifierToEmail } from "@/lib/householdAuthMap";
 import { getSupabaseClient } from "@/lib/supabase";
 
 const PARENT_UNLOCK_KEY = "familien_haushalt_parent_unlocked_v1";
+const SESSION_CHECK_TIMEOUT_MS = 5000;
 
 export function useHouseholdAuth() {
   const supabase = useMemo(() => getSupabaseClient(), []);
@@ -21,24 +22,41 @@ export function useHouseholdAuth() {
 
     let active = true;
 
-    void supabase.auth.getSession().then(({ data, error }) => {
+    const timeoutId = window.setTimeout(() => {
       if (!active) return;
-      if (!error) {
-        setSession(data.session ?? null);
-      }
       setAuthReady(true);
-    });
+    }, SESSION_CHECK_TIMEOUT_MS);
+
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (!error) {
+          setSession(data.session ?? null);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setSession(null);
+      })
+      .finally(() => {
+        if (!active) return;
+        window.clearTimeout(timeoutId);
+        setAuthReady(true);
+      });
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!active) return;
+      window.clearTimeout(timeoutId);
       setSession(nextSession ?? null);
       setAuthReady(true);
     });
 
     return () => {
       active = false;
+      window.clearTimeout(timeoutId);
       subscription.unsubscribe();
     };
   }, [supabase]);
@@ -80,10 +98,20 @@ export function useHouseholdAuth() {
   );
 
   const handleSignOut = useCallback(async () => {
-    window.sessionStorage.removeItem(PARENT_UNLOCK_KEY);
-    if (supabase) {
-      await supabase.auth.signOut();
+    try {
+      window.sessionStorage.removeItem(PARENT_UNLOCK_KEY);
+    } catch {
+      // Storage ggf. blockiert
     }
+    if (supabase) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // Lokalen State trotzdem zurücksetzen
+      }
+    }
+    setSession(null);
+    setAuthReady(true);
   }, [supabase]);
 
   return {

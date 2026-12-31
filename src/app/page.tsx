@@ -30,8 +30,11 @@ import { sanitizeWishGoals } from "@/lib/householdFormat";
 import { getBerlinTodayKey } from "@/lib/streakPause";
 import { type GoalWithPause, isTaskStreakPausedNow } from "@/lib/streakPauseState";
 import {
+  getBerlinDateKey,
   isApprovedTaskHiddenUntilNextCycle,
   isCustomTaskDueOnDate,
+  isLastDayOfMonth,
+  isLastDayOfWeek,
 } from "@/lib/taskCadenceReset";
 import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
@@ -52,7 +55,7 @@ function normalizeDueDateKey(dueDate?: string): string | null {
   if (match) return match[1];
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toISOString().slice(0, 10);
+  return getBerlinDateKey(parsed);
 }
 
 function isDueOnceTodayOrOverdue(task: ChoreTask, todayKey: string): boolean {
@@ -226,7 +229,8 @@ export default function HomePage() {
     if (!todayKey) {
       return { miaDailyTasks: [] as ChoreTask[], miaSkippedTodayCount: 0 };
     }
-    const now = new Date();
+    const now = new Date(`${todayKey}T12:00:00+01:00`);
+    const effectiveNow = Number.isNaN(now.getTime()) ? new Date() : now;
     const globalPaused = Boolean(stateWithPause.streakPaused);
 
     const tasks: ChoreTask[] = [];
@@ -235,7 +239,7 @@ export default function HomePage() {
     for (const t of state.tasks) {
       const isForChild = t.assigneeId === childId || t.assigneeId === "any";
       if (!isForChild) continue;
-      if (isApprovedTaskHiddenUntilNextCycle(t, now)) continue;
+      if (isApprovedTaskHiddenUntilNextCycle(t, effectiveNow)) continue;
       if (
         isTaskStreakPausedNow(
           t,
@@ -258,10 +262,24 @@ export default function HomePage() {
       }
 
       if (t.cadence === "custom") {
-        if (!isCustomTaskDueOnDate(t, now)) continue;
+        if (!isCustomTaskDueOnDate(t, effectiveNow)) continue;
         if (t.skippedDate === todayKey) {
           skippedCount += 1;
         } else {
+          tasks.push(t);
+        }
+        continue;
+      }
+
+      if (t.cadence === "weekly") {
+        if (isLastDayOfWeek(effectiveNow) && t.status !== "approved") {
+          tasks.push(t);
+        }
+        continue;
+      }
+
+      if (t.cadence === "monthly") {
+        if (isLastDayOfMonth(effectiveNow) && t.status !== "approved") {
           tasks.push(t);
         }
         continue;
@@ -333,9 +351,10 @@ export default function HomePage() {
 
   const activeTasksForCards = useMemo(() => {
     if (!todayKey) return state.tasks;
-    const now = new Date();
+    const now = new Date(`${todayKey}T12:00:00+01:00`);
+    const effectiveNow = Number.isNaN(now.getTime()) ? new Date() : now;
     return state.tasks.filter((t) => {
-      if (isApprovedTaskHiddenUntilNextCycle(t, now)) return false;
+      if (isApprovedTaskHiddenUntilNextCycle(t, effectiveNow)) return false;
       if (
         isTaskStreakPausedNow(
           t,
@@ -358,7 +377,8 @@ export default function HomePage() {
   ]);
 
   const visibleTasks = useMemo(() => {
-    const now = new Date();
+    const now = todayKey ? new Date(`${todayKey}T12:00:00+01:00`) : new Date();
+    const effectiveNow = Number.isNaN(now.getTime()) ? new Date() : now;
     const filtered = activeTasksForCards.filter((t) => {
       if (filterCadence === "all") return true;
       const matchesCadence = t.cadence === filterCadence;
@@ -366,7 +386,13 @@ export default function HomePage() {
         filterCadence === "daily" &&
         todayKey !== "" &&
         (isDueOnceTodayOrOverdue(t, todayKey) ||
-          (t.cadence === "custom" && isCustomTaskDueOnDate(t, now)));
+          (t.cadence === "custom" && isCustomTaskDueOnDate(t, effectiveNow)) ||
+          (t.cadence === "weekly" &&
+            isLastDayOfWeek(effectiveNow) &&
+            t.status !== "approved") ||
+          (t.cadence === "monthly" &&
+            isLastDayOfMonth(effectiveNow) &&
+            t.status !== "approved"));
       return matchesCadence || pinnedIntoDaily;
     });
 

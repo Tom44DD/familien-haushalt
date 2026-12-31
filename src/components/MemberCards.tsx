@@ -1,8 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { cadenceLabel } from "@/lib/householdFormat";
-import { isCustomTaskDueOnDate } from "@/lib/taskCadenceReset";
+import {
+  getBerlinDateKey,
+  isCustomTaskDueOnDate,
+  isLastDayOfMonth,
+  isLastDayOfWeek,
+} from "@/lib/taskCadenceReset";
 import type { Cadence, ChoreTask, FamilyMember } from "@/types/household";
 
 interface MemberCardsProps {
@@ -83,15 +88,6 @@ const STATUS_LABEL: Record<
   },
 };
 
-function getTodayIsoDate(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Berlin",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-}
-
 function normalizeDueDateKey(dueDate?: string): string | null {
   if (!dueDate) return null;
   const trimmed = dueDate.trim();
@@ -99,7 +95,7 @@ function normalizeDueDateKey(dueDate?: string): string | null {
   if (match) return match[1];
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toISOString().slice(0, 10);
+  return getBerlinDateKey(parsed);
 }
 
 function isCompletedOneTimeTask(task: ChoreTask): boolean {
@@ -111,6 +107,13 @@ function isDueOnceTodayOrOverdue(task: ChoreTask, todayKey: string): boolean {
   const dueKey = normalizeDueDateKey(task.dueDate);
   if (!dueKey) return false;
   return dueKey <= todayKey;
+}
+
+function isDueCadenceToday(task: ChoreTask, now: Date): boolean {
+  if (task.status === "approved") return false;
+  if (task.cadence === "weekly") return isLastDayOfWeek(now);
+  if (task.cadence === "monthly") return isLastDayOfMonth(now);
+  return false;
 }
 
 function getDueBadge(
@@ -186,8 +189,8 @@ export function MemberCards({
   onSkipToday,
   onUnskipToday,
 }: MemberCardsProps) {
-  const now = useMemo(() => new Date(), []);
-  const todayKey = useMemo(() => getTodayIsoDate(), []);
+  const now = new Date();
+  const todayKey = getBerlinDateKey(now);
   const [revealDoneOnceByMember, setRevealDoneOnceByMember] = useState<
     Record<string, boolean>
   >({});
@@ -215,8 +218,10 @@ export function MemberCards({
               b.skippedDate === todayKey;
             if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
 
-            const aDue = isDueOnceTodayOrOverdue(a, todayKey);
-            const bDue = isDueOnceTodayOrOverdue(b, todayKey);
+            const aDue =
+              isDueOnceTodayOrOverdue(a, todayKey) || isDueCadenceToday(a, now);
+            const bDue =
+              isDueOnceTodayOrOverdue(b, todayKey) || isDueCadenceToday(b, now);
             if (aDue !== bDue) return aDue ? -1 : 1;
 
             const aCustomDue =
@@ -236,6 +241,7 @@ export function MemberCards({
             return a.title.localeCompare(b.title, "de", { sensitivity: "base" });
           });
 
+        const seenTaskIds = new Set<string>();
         const groupedMemberTasks = CADENCE_ORDER.map((cadence) => {
           const meta = CADENCE_META[cadence];
           let items: ChoreTask[];
@@ -244,23 +250,36 @@ export function MemberCards({
             const dueOnceItems = memberTasks.filter((t) =>
               isDueOnceTodayOrOverdue(t, todayKey)
             );
+            const duePeriodItems = memberTasks.filter((t) =>
+              isDueCadenceToday(t, now)
+            );
             const dailyItems = memberTasks.filter((t) => t.cadence === "daily");
-            items = [...dueOnceItems, ...dailyItems];
+            items = [...dueOnceItems, ...duePeriodItems, ...dailyItems];
           } else if (cadence === "once") {
             items = memberTasks.filter(
               (t) =>
                 t.cadence === "once" && !isDueOnceTodayOrOverdue(t, todayKey)
             );
+          } else if (cadence === "weekly" || cadence === "monthly") {
+            items = memberTasks.filter(
+              (t) => t.cadence === cadence && !isDueCadenceToday(t, now)
+            );
           } else {
             items = memberTasks.filter((t) => t.cadence === cadence);
           }
+
+          const uniqueItems = items.filter((t) => {
+            if (seenTaskIds.has(t.id)) return false;
+            seenTaskIds.add(t.id);
+            return true;
+          });
 
           return {
             cadence,
             label: isChildCard ? meta.childLabel : meta.adultLabel,
             hint: isChildCard ? meta.childHint : undefined,
             labelClass: isChildCard ? meta.badgeClass : "text-slate-400",
-            items,
+            items: uniqueItems,
           };
         }).filter((group) => group.items.length > 0);
 
@@ -358,10 +377,9 @@ export function MemberCards({
                           {group.items.map((task) => {
                             const badge = STATUS_LABEL[task.status];
                             const dueBadge = getDueBadge(task, todayKey);
-                            const isPinnedDueOnce = isDueOnceTodayOrOverdue(
-                              task,
-                              todayKey
-                            );
+                            const isPinnedToday =
+                              isDueOnceTodayOrOverdue(task, todayKey) ||
+                              isDueCadenceToday(task, now);
                             const isCustomDueToday =
                               task.cadence === "custom"
                                 ? isCustomTaskDueOnDate(task, now)
@@ -395,7 +413,7 @@ export function MemberCards({
                                     </span>
                                   </div>
 
-                                  {(isPinnedDueOnce ||
+                                  {(isPinnedToday ||
                                     isSkippedToday ||
                                     dueBadge ||
                                     task.cadence === "custom") && (
@@ -414,7 +432,7 @@ export function MemberCards({
                                             Pause im Rhythmus
                                           </span>
                                         )}
-                                      {isPinnedDueOnce && (
+                                      {isPinnedToday && (
                                         <span className="whitespace-nowrap rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                                           Heute eingeheftet
                                         </span>

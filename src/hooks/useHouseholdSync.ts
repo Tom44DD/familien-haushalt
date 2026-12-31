@@ -350,7 +350,11 @@ export function useHouseholdSync(cloudEnabled: boolean) {
       try {
         await writeQueueRef.current;
         const remote = await fetchHouseholdFromSupabase(client);
-        if (!active || !remote) return;
+        if (!active) return;
+        if (!remote) {
+          setSyncStatus("live");
+          return;
+        }
         const preferLocalBalances =
           Date.now() - lastLocalWriteAtRef.current < WRITE_SETTLE_MS;
         const merged = mergePreservingExtras(
@@ -371,13 +375,18 @@ export function useHouseholdSync(cloudEnabled: boolean) {
 
     void runInitialSync();
 
-    const unsubscribe = subscribeHouseholdChanges(client, () => {
-      if (!active) return;
-      if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
-      reloadTimerRef.current = setTimeout(() => {
-        void reloadFromCloud();
-      }, 600);
-    });
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = subscribeHouseholdChanges(client, () => {
+        if (!active) return;
+        if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+        reloadTimerRef.current = setTimeout(() => {
+          void reloadFromCloud();
+        }, 600);
+      });
+    } catch {
+      // Realtime-Subscription optional bei blockiertem Socket
+    }
 
     return () => {
       active = false;

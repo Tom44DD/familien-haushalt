@@ -61,6 +61,51 @@ export function getBerlinDateKey(date: Date = new Date()): string {
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
+export function isLastDayOfMonth(date: Date = new Date()): boolean {
+  const { year, month, day } = getBerlinParts(date);
+  const lastDayOfMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day === lastDayOfMonth;
+}
+
+export function isLastDayOfWeek(date: Date = new Date()): boolean {
+  const { weekdayIso } = getBerlinParts(date);
+  return weekdayIso === 7; // Sonntag
+}
+
+function normalizeDateKey(input?: string): string | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  if (match) return match[1];
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return getBerlinDateKey(parsed);
+}
+
+export function isTaskDueToday(
+  task: Pick<ChoreTask, "cadence" | "recurrence" | "dueDate">,
+  now: Date = new Date()
+): boolean {
+  const todayKey = getBerlinDateKey(now);
+
+  switch (task.cadence) {
+    case "daily":
+      return true;
+    case "custom":
+      return isCustomTaskDueOnDate(task, now);
+    case "monthly":
+      return isLastDayOfMonth(now);
+    case "weekly":
+      return isLastDayOfWeek(now);
+    case "once": {
+      const dueKey = normalizeDateKey(task.dueDate);
+      return Boolean(dueKey && dueKey <= todayKey);
+    }
+    default:
+      return false;
+  }
+}
+
 function getIsoWeekKey(date: Date): string {
   const { year, month, day, weekdayIso } = getBerlinParts(date);
   const utcDate = new Date(Date.UTC(year, month - 1, day));
@@ -77,7 +122,9 @@ function getIsoWeekKey(date: Date): string {
 }
 
 function parseDateKeyToUtcDayIndex(dateKey: string): number | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  const normalized = normalizeDateKey(dateKey);
+  if (!normalized) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalized);
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -114,7 +161,7 @@ export function normalizeTaskRecurrence(
   const anchorDate =
     typeof recurrence?.anchorDate === "string" &&
     parseDateKeyToUtcDayIndex(recurrence.anchorDate) !== null
-      ? recurrence.anchorDate.trim()
+      ? normalizeDateKey(recurrence.anchorDate)!
       : fallbackKey;
 
   return { unit, interval, anchorDate };
@@ -209,14 +256,26 @@ export function isApprovedTaskHiddenUntilNextCycle(
   if (task.status !== "approved") return false;
   if (task.cadence === "once") return false;
 
-  if (task.streak?.lastApprovedDate) {
-    const approvedPeriod = getCadencePeriodKey(
-      task.cadence,
-      new Date(`${task.streak.lastApprovedDate}T12:00:00Z`),
-      task.recurrence
-    );
-    const currentPeriod = getCadencePeriodKey(task.cadence, now, task.recurrence);
-    return approvedPeriod === currentPeriod;
+  const approvedKey = normalizeDateKey(task.streak?.lastApprovedDate);
+  if (approvedKey) {
+    const approvedIdx = parseDateKeyToUtcDayIndex(approvedKey);
+    const approvedDate =
+      approvedIdx !== null
+        ? new Date(approvedIdx * MS_PER_DAY + 12 * 3600 * 1000)
+        : null;
+    if (approvedDate) {
+      const approvedPeriod = getCadencePeriodKey(
+        task.cadence,
+        approvedDate,
+        task.recurrence
+      );
+      const currentPeriod = getCadencePeriodKey(
+        task.cadence,
+        now,
+        task.recurrence
+      );
+      return approvedPeriod === currentPeriod;
+    }
   }
 
   const updatedMs = Date.parse(task.updatedAt);
@@ -240,19 +299,21 @@ export function shouldIncrementTaskStreakOnApproval(
 ): boolean {
   const streak = task.streak;
   if (!streak?.enabled) return false;
-  if (streak.lastApprovedDate === approvalDateKey) return false;
+  const normalizedApprovalKey = normalizeDateKey(approvalDateKey) ?? approvalDateKey;
+  const lastApprovedKey = normalizeDateKey(streak.lastApprovedDate);
+  if (lastApprovedKey && lastApprovedKey === normalizedApprovalKey) return false;
 
   if (task.cadence === "custom") {
     const allowEarly = Boolean(options?.allowEarlyCompletionStreak);
     if (
       !allowEarly &&
-      !isCustomTaskDueOnDateKey(task, approvalDateKey, now)
+      !isCustomTaskDueOnDateKey(task, normalizedApprovalKey, now)
     ) {
       return false;
     }
-    if (streak.lastApprovedDate) {
-      const lastIdx = parseDateKeyToUtcDayIndex(streak.lastApprovedDate);
-      const approvalIdx = parseDateKeyToUtcDayIndex(approvalDateKey);
+    if (lastApprovedKey) {
+      const lastIdx = parseDateKeyToUtcDayIndex(lastApprovedKey);
+      const approvalIdx = parseDateKeyToUtcDayIndex(normalizedApprovalKey);
       const rec = task.recurrence
         ? normalizeTaskRecurrence(task.recurrence, now)
         : undefined;
@@ -262,12 +323,12 @@ export function shouldIncrementTaskStreakOnApproval(
 
       const lastBucket = getCustomBucketIndex(
         task.recurrence,
-        streak.lastApprovedDate,
+        lastApprovedKey,
         now
       );
       const currentBucket = getCustomBucketIndex(
         task.recurrence,
-        approvalDateKey,
+        normalizedApprovalKey,
         now
       );
 
@@ -296,26 +357,35 @@ export function shouldResetTaskStreakOnDate(
   if (!streak?.enabled || (streak.count ?? 0) <= 0) return false;
   if (streak.paused || options?.isPausedNow) return false;
 
-  const taskMeta = task as TaskWithSkipArray;
-  const skipSet = new Set<string>(options?.skippedDates ?? []);
-  if (task.skippedDate) skipSet.add(task.skippedDate);
-  if (Array.isArray(taskMeta.skippedDates)) {
-    for (const d of taskMeta.skippedDates) {
-      if (typeof d === "string" && d) skipSet.add(d);
-    }
-  }
-  if (Array.isArray(taskMeta.skipped_dates)) {
-    for (const d of taskMeta.skipped_dates) {
-      if (typeof d === "string" && d) skipSet.add(d);
-    }
-  }
-  if (skipSet.has(todayKey)) return false;
+  const normalizedTodayKey = normalizeDateKey(todayKey) ?? todayKey;
 
-  const lastKey = streak.lastApprovedDate;
+  const taskMeta = task as TaskWithSkipArray;
+  const skipSet = new Set<string>();
+  for (const raw of options?.skippedDates ?? []) {
+    const k = normalizeDateKey(raw);
+    if (k) skipSet.add(k);
+  }
+  if (task.skippedDate) {
+    const k = normalizeDateKey(task.skippedDate);
+    if (k) skipSet.add(k);
+  }
+  for (const arr of [taskMeta.skippedDates, taskMeta.skipped_dates]) {
+    if (Array.isArray(arr)) {
+      for (const d of arr) {
+        if (typeof d === "string") {
+          const k = normalizeDateKey(d);
+          if (k) skipSet.add(k);
+        }
+      }
+    }
+  }
+  if (skipSet.has(normalizedTodayKey)) return false;
+
+  const lastKey = normalizeDateKey(streak.lastApprovedDate);
   if (!lastKey) return false;
 
   const lastIdx = parseDateKeyToUtcDayIndex(lastKey);
-  const todayIdx = parseDateKeyToUtcDayIndex(todayKey);
+  const todayIdx = parseDateKeyToUtcDayIndex(normalizedTodayKey);
   if (lastIdx === null || todayIdx === null || todayIdx <= lastIdx) {
     return false;
   }
