@@ -190,15 +190,14 @@ export function applyDueChoreResets(
       : null;
 
     const wasApprovedInLastPeriod =
-      task.status === "approved" ||
-      (lastApprovedPeriod !== null && lastApprovedPeriod === lastPeriod);
+      lastApprovedPeriod !== null && lastApprovedPeriod === lastPeriod;
 
     const skipStreakReset =
       isPaused ||
       skippedInGap ||
       alreadyResetInCurrentPeriod ||
       approvedTodayOrLater ||
-      !wasApprovedInLastPeriod ||
+      wasApprovedInLastPeriod ||
       (scheduleMode === "weekdays" && isWeekendInBerlin(now));
 
     resetCount += 1;
