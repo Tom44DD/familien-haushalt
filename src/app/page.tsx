@@ -1,6 +1,14 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ActivityLogList } from "@/components/ActivityLogList";
 import { AuthGate } from "@/components/AuthGate";
 import { CelebrationModal } from "@/components/CelebrationModal";
@@ -34,6 +42,7 @@ import {
 import { sanitizeWishGoals } from "@/lib/householdFormat";
 import { getBerlinTodayKey } from "@/lib/streakPause";
 import { type GoalWithPause, isTaskStreakPausedNow } from "@/lib/streakPauseState";
+import { getSupabaseClient } from "@/lib/supabase";
 import {
   getBerlinDateKey,
   isApprovedTaskHiddenUntilNextCycle,
@@ -163,6 +172,7 @@ export default function HomePage() {
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [celebrationResetSignal, setCelebrationResetSignal] = useState(0);
+  const [shoppingDiscussionCount, setShoppingDiscussionCount] = useState(0);
   const autoResetSignatureRef = useRef<string | null>(null);
 
   const sessionKey = auth.session?.user?.id ?? null;
@@ -188,6 +198,46 @@ export default function HomePage() {
       selectedUserId,
       sessionOverrideUserId,
     });
+
+  useEffect(() => {
+    if (!cloudEnabled) return;
+    const supabaseClient = getSupabaseClient();
+    if (!supabaseClient) return;
+    let active = true;
+
+    const loadDiscussionCount = async () => {
+      try {
+        const { count, error } = await supabaseClient
+          .from("shopping_items")
+          .select("id", { count: "exact", head: true })
+          .eq("checked", false)
+          .eq("needs_discussion", true);
+        if (!error && active) {
+          setShoppingDiscussionCount(count ?? 0);
+        }
+      } catch {
+        // Tabelle ggf. noch nicht migriert
+      }
+    };
+
+    void loadDiscussionCount();
+
+    const channel = supabaseClient
+      .channel("home-shopping-badge")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "shopping_items" },
+        () => {
+          void loadDiscussionCount();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabaseClient.removeChannel(channel);
+    };
+  }, [cloudEnabled]);
 
   const wishGoals = useMemo(
     () => sanitizeWishGoals(state.wishGoals, state.wishGoal),
@@ -612,10 +662,23 @@ export default function HomePage() {
           Geräte-Benachrichtigungen für{" "}
           <strong className="text-slate-200">{activeUser.name}</strong>
         </span>
-        <PushToggleButton
-          activeUser={activeUser}
-          accessToken={auth.session?.access_token ?? null}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/einkaufen"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700"
+          >
+            <span>Einkaufsliste</span>
+            {shoppingDiscussionCount > 0 && (
+              <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-semibold text-slate-950">
+                {shoppingDiscussionCount}
+              </span>
+            )}
+          </Link>
+          <PushToggleButton
+            activeUser={activeUser}
+            accessToken={auth.session?.access_token ?? null}
+          />
+        </div>
       </div>
 
       {resetNotice && (
