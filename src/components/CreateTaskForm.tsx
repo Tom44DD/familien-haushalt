@@ -70,6 +70,9 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
     if (nextCadence === "custom" && !anchorDate) {
       setAnchorDate(getBerlinDateKey());
     }
+    if (nextCadence === "weekdays") {
+      setStreakScheduleMode("weekdays");
+    }
   }
 
   function handlePresetChange(nextPreset: RecurrencePreset) {
@@ -151,6 +154,8 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
       : 7;
 
     const recurrence = buildRecurrence();
+    const effectiveScheduleMode: StreakScheduleMode =
+      cadence === "weekdays" ? "weekdays" : streakScheduleMode;
 
     onCreate({
       title: trimmedTitle,
@@ -170,7 +175,7 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
               enabled: true,
               count: 0,
               targetDays: safeTargetDays,
-              scheduleMode: streakScheduleMode,
+              scheduleMode: effectiveScheduleMode,
               paused: false,
             },
           }
@@ -215,6 +220,7 @@ export function CreateTaskForm({ onCreate }: CreateTaskFormProps) {
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
         >
           <option value="daily">Täglich</option>
+          <option value="weekdays">Montag–Freitag (Mo–Fr)</option>
           <option value="custom">Intervall (z. B. alle 2 / 14 Tage)</option>
           <option value="weekly">Wöchentlich</option>
           <option value="monthly">Monatlich</option>

@@ -3,7 +3,13 @@ import type { RewardCatalogItem } from "@/data/rewardCatalog";
 
 export type Role = "parent" | "child";
 
-export type Cadence = "daily" | "weekly" | "monthly" | "once" | "custom";
+export type Cadence =
+  | "daily"
+  | "weekdays"
+  | "weekly"
+  | "monthly"
+  | "once"
+  | "custom";
 
 export type IntervalUnit = "days" | "weeks";
 

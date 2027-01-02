@@ -61,6 +61,11 @@ export function getBerlinDateKey(date: Date = new Date()): string {
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
+export function isWeekdayBerlin(date: Date = new Date()): boolean {
+  const { weekdayIso } = getBerlinParts(date);
+  return weekdayIso >= 1 && weekdayIso <= 5;
+}
+
 export function isLastDayOfMonth(date: Date = new Date()): boolean {
   const { year, month, day } = getBerlinParts(date);
   const lastDayOfMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -91,6 +96,8 @@ export function isTaskDueToday(
   switch (task.cadence) {
     case "daily":
       return true;
+    case "weekdays":
+      return isWeekdayBerlin(now);
     case "custom":
       return isCustomTaskDueOnDate(task, now);
     case "monthly":
@@ -197,6 +204,7 @@ export function getCadencePeriodKey(
 
   switch (cadence) {
     case "daily":
+    case "weekdays":
       return dayKey;
     case "weekly":
       return getIsoWeekKey(date);
@@ -395,6 +403,15 @@ export function shouldResetTaskStreakOnDate(
   if (task.cadence === "daily") {
     for (let idx = lastIdx + 1; idx < todayIdx; idx += 1) {
       if (scheduleMode === "weekdays" && isWeekendDayIndex(idx)) continue;
+      const key = utcDayIndexToDateKey(idx);
+      if (!skipSet.has(key)) return true;
+    }
+    return false;
+  }
+
+  if (task.cadence === "weekdays") {
+    for (let idx = lastIdx + 1; idx < todayIdx; idx += 1) {
+      if (isWeekendDayIndex(idx)) continue;
       const key = utcDayIndexToDateKey(idx);
       if (!skipSet.has(key)) return true;
     }

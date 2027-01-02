@@ -219,6 +219,9 @@ export function EditTaskModal({
       ? Math.max(1, Math.round(parsedTarget))
       : 7;
 
+    const effectiveScheduleMode =
+      cadence === "weekdays" ? "weekdays" : task.streak?.scheduleMode;
+
     const nextStreak: TaskStreakConfig | undefined =
       !isParentAssignee && streakEnabled
         ? {
@@ -226,7 +229,7 @@ export function EditTaskModal({
             count: task.streak?.count ?? 0,
             targetDays: safeTargetDays,
             lastApprovedDate: task.streak?.lastApprovedDate,
-            scheduleMode: task.streak?.scheduleMode,
+            scheduleMode: effectiveScheduleMode,
             paused: task.streak?.paused,
             pauseReason: task.streak?.pauseReason,
             pausedAt: task.streak?.pausedAt,
@@ -238,7 +241,7 @@ export function EditTaskModal({
               count: task.streak.count ?? 0,
               targetDays: safeTargetDays,
               lastApprovedDate: task.streak.lastApprovedDate,
-              scheduleMode: task.streak.scheduleMode,
+              scheduleMode: effectiveScheduleMode,
               paused: task.streak.paused,
               pauseReason: task.streak.pauseReason,
               pausedAt: task.streak.pausedAt,
@@ -325,6 +328,7 @@ export function EditTaskModal({
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-emerald-400"
               >
                 <option value="daily">Täglich</option>
+                <option value="weekdays">Montag–Freitag (Mo–Fr)</option>
                 <option value="custom">Intervall (z. B. alle 2 / 14 Tage)</option>
                 <option value="weekly">Wöchentlich</option>
                 <option value="monthly">Monatlich</option>

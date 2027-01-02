@@ -49,6 +49,7 @@ import {
   isCustomTaskDueOnDate,
   isLastDayOfMonth,
   isLastDayOfWeek,
+  isWeekdayBerlin,
 } from "@/lib/taskCadenceReset";
 import type { Cadence, ChoreTask, FamilyMember, StreakGoal } from "@/types/household";
 
@@ -106,15 +107,17 @@ function getCadenceRank(cadence: Cadence): number {
   switch (cadence) {
     case "daily":
       return 0;
-    case "custom":
+    case "weekdays":
       return 1;
-    case "weekly":
+    case "custom":
       return 2;
-    case "monthly":
+    case "weekly":
       return 3;
+    case "monthly":
+      return 4;
     case "once":
     default:
-      return 4;
+      return 5;
   }
 }
 
@@ -328,6 +331,16 @@ export default function HomePage() {
         continue;
       }
 
+      if (t.cadence === "weekdays") {
+        if (!isWeekdayBerlin(effectiveNow)) continue;
+        if (t.skippedDate === todayKey) {
+          skippedCount += 1;
+        } else {
+          tasks.push(t);
+        }
+        continue;
+      }
+
       if (t.cadence === "custom") {
         if (!isCustomTaskDueOnDate(t, effectiveNow)) continue;
         if (t.skippedDate === todayKey) {
@@ -494,6 +507,7 @@ export default function HomePage() {
         filterCadence === "daily" &&
         todayKey !== "" &&
         (isDueOnceTodayOrOverdue(t, todayKey) ||
+          (t.cadence === "weekdays" && isWeekdayBerlin(effectiveNow)) ||
           (t.cadence === "custom" && isCustomTaskDueOnDate(t, effectiveNow)) ||
           (t.cadence === "weekly" &&
             isLastDayOfWeek(effectiveNow) &&
@@ -507,11 +521,15 @@ export default function HomePage() {
     return [...filtered].sort((a, b) => {
       const aSkipped =
         todayKey !== "" &&
-        (a.cadence === "daily" || a.cadence === "custom") &&
+        (a.cadence === "daily" ||
+          a.cadence === "weekdays" ||
+          a.cadence === "custom") &&
         a.skippedDate === todayKey;
       const bSkipped =
         todayKey !== "" &&
-        (b.cadence === "daily" || b.cadence === "custom") &&
+        (b.cadence === "daily" ||
+          b.cadence === "weekdays" ||
+          b.cadence === "custom") &&
         b.skippedDate === todayKey;
       if (aSkipped !== bSkipped) return aSkipped ? 1 : -1;
 

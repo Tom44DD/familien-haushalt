@@ -129,8 +129,10 @@ function hasGapOnlyPausedOrSkippedDays(params: {
   if (gapDates.length === 0) return true;
 
   const taskStreak = task.streak;
-  const effectiveScheduleMode =
-    taskStreak?.scheduleMode ?? state.streakScheduleMode ?? "daily";
+  const effectiveScheduleMode: StreakScheduleMode =
+    task.cadence === "weekdays"
+      ? "weekdays"
+      : taskStreak?.scheduleMode ?? state.streakScheduleMode ?? "daily";
   const skipSet = new Set<string>(
     Array.isArray(task.skippedDates) ? task.skippedDates : []
   );
@@ -194,7 +196,9 @@ export function applySkipTaskToday(
     | undefined;
   if (
     !target ||
-    (target.cadence !== "daily" && target.cadence !== "custom") ||
+    (target.cadence !== "daily" &&
+      target.cadence !== "weekdays" &&
+      target.cadence !== "custom") ||
     target.status === "approved"
   ) {
     return prev;
@@ -532,6 +536,13 @@ export function applyCreateTask(
       ? normalizeTaskRecurrence(input.recurrence, new Date(now))
       : undefined;
 
+  const streakConfig = input.streak?.enabled
+    ? normalizeStreakConfig({
+        ...input.streak,
+        ...(input.cadence === "weekdays" ? { scheduleMode: "weekdays" } : {}),
+      })
+    : undefined;
+
   const newTask: ChoreTask & { streak?: TaskStreakConfig } = {
     id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: input.title.trim(),
@@ -545,9 +556,7 @@ export function applyCreateTask(
     moneyEur,
     status: "open",
     updatedAt: now,
-    ...(input.streak?.enabled
-      ? { streak: normalizeStreakConfig(input.streak) }
-      : {}),
+    ...(streakConfig ? { streak: streakConfig } : {}),
   };
 
   const nextCustomTemplates = input.saveAsTemplate
@@ -563,9 +572,7 @@ export function applyCreateTask(
           rewardType: newTask.rewardType,
           screenTimeMin: newTask.screenTimeMin,
           moneyEur: newTask.moneyEur,
-          ...(input.streak?.enabled
-            ? { streak: normalizeStreakConfig(input.streak) }
-            : {}),
+          ...(streakConfig ? { streak: streakConfig } : {}),
         },
         ...(prev.customTemplates ?? []),
       ]
@@ -727,6 +734,11 @@ export function applyUpdateTask(
     ...prev,
     tasks: prev.tasks.map((t) => {
       if (t.id !== taskId) return t;
+      const effectiveScheduleMode =
+        patch.cadence === "weekdays"
+          ? "weekdays"
+          : patch.streak?.scheduleMode ?? t.streak?.scheduleMode;
+
       return {
         ...t,
         title: patch.title.trim(),
@@ -742,11 +754,19 @@ export function applyUpdateTask(
         ...(patch.streak !== undefined
           ? {
               streak: patch.streak.enabled
-                ? normalizeStreakConfig(patch.streak)
+                ? normalizeStreakConfig({
+                    ...patch.streak,
+                    ...(effectiveScheduleMode
+                      ? { scheduleMode: effectiveScheduleMode }
+                      : {}),
+                  })
                 : {
                     enabled: false,
                     count: 0,
                     targetDays: patch.streak.targetDays || 7,
+                    ...(effectiveScheduleMode
+                      ? { scheduleMode: effectiveScheduleMode }
+                      : {}),
                   },
             }
           : {}),
