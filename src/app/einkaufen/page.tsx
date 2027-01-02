@@ -3,6 +3,7 @@
 import Link from "next/link";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
+import { CheeseTrackerView } from "@/components/CheeseTrackerView";
 import { MealPlanSyncView } from "@/components/MealPlanSyncView";
 import { ShoppingListView } from "@/components/ShoppingListView";
 import { ShoppingStoresManager } from "@/components/ShoppingStoresManager";
@@ -18,7 +19,7 @@ import {
 import { getSupabaseClient } from "@/lib/supabase";
 import type { ShoppingBundle } from "@/types/shopping";
 
-type ShoppingTab = "list" | "meals" | "stores";
+type ShoppingTab = "list" | "meals" | "stores" | "cheese";
 
 const EMPTY_BUNDLE: ShoppingBundle = {
   stores: [],
@@ -32,15 +33,24 @@ const TAB_LABELS: Record<ShoppingTab, string> = {
   list: "Einkaufsliste",
   meals: "Essensplan",
   stores: "Märkte",
+  cheese: "Käse-Tracker",
 };
+
+function readInitialTab(): ShoppingTab {
+  if (typeof window === "undefined") return "list";
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  if (tab === "meals" || tab === "stores" || tab === "cheese") return tab;
+  return "list";
+}
 
 export default function EinkaufenPage() {
   const auth = useHouseholdAuth();
   const supabase = useMemo(() => getSupabaseClient(), []);
 
   const [session, setSession] = useState<LinkedMemberSession | null>(null);
+  const [memberLabel, setMemberLabel] = useState<string>("");
   const [authLoading, setAuthLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<ShoppingTab>("list");
+  const [activeTab, setActiveTab] = useState<ShoppingTab>(readInitialTab);
 
   const [bundle, setBundle] = useState<ShoppingBundle>(EMPTY_BUNDLE);
   const [bundleLoading, setBundleLoading] = useState(true);
@@ -57,6 +67,18 @@ export default function EinkaufenPage() {
     try {
       const linked = await fetchLinkedMemberSession(supabase);
       setSession(linked);
+      if (linked) {
+        const { data: member } = await supabase
+          .from("household_members")
+          .select("name")
+          .eq("id", linked.memberId)
+          .maybeSingle();
+        setMemberLabel(
+          (member?.name as string | undefined) ?? linked.memberId
+        );
+      } else {
+        setMemberLabel("");
+      }
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(
@@ -171,7 +193,7 @@ export default function EinkaufenPage() {
     isChild && activeTab !== "list" ? "list" : activeTab;
   const visibleTabs: ShoppingTab[] = isChild
     ? ["list"]
-    : ["list", "meals", "stores"];
+    : ["list", "meals", "stores", "cheese"];
 
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-4 pb-12 pt-6 text-slate-100">
@@ -184,7 +206,9 @@ export default function EinkaufenPage() {
         </Link>
         <span className="text-xs text-slate-400">
           Angemeldet als{" "}
-          <strong className="text-slate-200">{session.memberId}</strong>
+          <strong className={isChild ? "text-pink-300" : "text-slate-200"}>
+            {memberLabel || session.memberId}
+          </strong>
         </span>
       </div>
 
@@ -229,7 +253,7 @@ export default function EinkaufenPage() {
       )}
 
       <div className="shopping-dark-theme rounded-2xl border border-slate-800 bg-slate-900/60 p-2 sm:p-4 [&_.bg-white]:!border-slate-700/80 [&_.bg-white]:!bg-slate-900/90 [&_.bg-neutral-50]:!border-slate-800 [&_.bg-neutral-50]:!bg-slate-900/60 [&_.bg-neutral-100]:!bg-slate-800 [&_.bg-neutral-900]:!bg-emerald-500 [&_.bg-neutral-900]:!text-slate-950 [&_.border-neutral-200]:!border-slate-700/80 [&_.border-neutral-300]:!border-slate-600 [&_.hover\:bg-neutral-100:hover]:!bg-slate-800 [&_.text-neutral-400]:!text-slate-400 [&_.text-neutral-500]:!text-slate-400 [&_.text-neutral-600]:!text-slate-300 [&_.text-neutral-700]:!text-slate-200 [&_.text-neutral-800]:!text-slate-100 [&_.text-neutral-900]:!text-slate-100 [&_input]:!border-slate-700 [&_input]:!bg-slate-950/70 [&_input]:!text-slate-100 [&_input::placeholder]:!text-slate-500 [&_select]:!border-slate-700 [&_select]:!bg-slate-950/70 [&_select]:!text-slate-100">
-        {bundleLoading && effectiveTab !== "list" ? (
+        {bundleLoading && effectiveTab !== "list" && effectiveTab !== "cheese" ? (
           <div className="p-4 text-sm text-slate-400">Daten werden geladen…</div>
         ) : (
           <>
@@ -257,6 +281,15 @@ export default function EinkaufenPage() {
                 session={session}
                 stores={bundle.stores}
                 onSaved={loadBundle}
+              />
+            )}
+
+            {effectiveTab === "cheese" && !isChild && (
+              <CheeseTrackerView
+                supabase={supabase}
+                session={session}
+                memberLabel={memberLabel}
+                onShoppingUpdated={loadBundle}
               />
             )}
           </>
