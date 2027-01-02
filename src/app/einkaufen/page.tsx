@@ -253,7 +253,9 @@ export default function EinkaufenPage() {
       )}
 
       <div className="shopping-dark-theme rounded-2xl border border-slate-800 bg-slate-900/60 p-2 sm:p-4 [&_.bg-white]:!border-slate-700/80 [&_.bg-white]:!bg-slate-900/90 [&_.bg-neutral-50]:!border-slate-800 [&_.bg-neutral-50]:!bg-slate-900/60 [&_.bg-neutral-100]:!bg-slate-800 [&_.bg-neutral-900]:!bg-emerald-500 [&_.bg-neutral-900]:!text-slate-950 [&_.border-neutral-200]:!border-slate-700/80 [&_.border-neutral-300]:!border-slate-600 [&_.hover\:bg-neutral-100:hover]:!bg-slate-800 [&_.text-neutral-400]:!text-slate-400 [&_.text-neutral-500]:!text-slate-400 [&_.text-neutral-600]:!text-slate-300 [&_.text-neutral-700]:!text-slate-200 [&_.text-neutral-800]:!text-slate-100 [&_.text-neutral-900]:!text-slate-100 [&_input]:!border-slate-700 [&_input]:!bg-slate-950/70 [&_input]:!text-slate-100 [&_input::placeholder]:!text-slate-500 [&_select]:!border-slate-700 [&_select]:!bg-slate-950/70 [&_select]:!text-slate-100">
-        {bundleLoading && effectiveTab !== "list" && effectiveTab !== "cheese" ? (
+        {bundleLoading &&
+        effectiveTab !== "list" &&
+        effectiveTab !== "cheese" ? (
           <div className="p-4 text-sm text-slate-400">Daten werden geladen…</div>
         ) : (
           <>

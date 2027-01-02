@@ -9,7 +9,10 @@ import {
 } from "@/components/meal-plan/RecipeEditorForm";
 import { RecipeLibraryList } from "@/components/meal-plan/RecipeLibraryList";
 import type { LinkedMemberSession } from "@/lib/householdDb";
-import { upsertRecipeWithIngredients } from "@/lib/shoppingDb";
+import {
+  deleteMealPlanEntry,
+  upsertRecipeWithIngredients,
+} from "@/lib/shoppingDb";
 import {
   AISLE_LABELS_DE,
   type MealPlanEntry,
@@ -106,6 +109,9 @@ export function MealPlanSyncView({
   const [armedDeleteRecipeId, setArmedDeleteRecipeId] = useState<string | null>(
     null
   );
+  const [armedDeleteMealId, setArmedDeleteMealId] = useState<string | null>(
+    null
+  );
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -197,6 +203,7 @@ export function MealPlanSyncView({
 
   function startEditRecipe(recipe: Recipe) {
     setArmedDeleteRecipeId(null);
+    setArmedDeleteMealId(null);
     setEditingRecipeId(recipe.id);
     setTitle(recipe.title);
     setBaseServings(String(recipe.baseServings));
@@ -267,12 +274,7 @@ export function MealPlanSyncView({
       return;
     }
 
-    const confirmed = window.confirm(
-      `Gespeichertes Gericht „${recipe.title}“ wirklich endgültig löschen?`
-    );
     setArmedDeleteRecipeId(null);
-    if (!confirmed) return;
-
     setBusy(true);
     setStatusMsg(null);
     try {
@@ -295,6 +297,31 @@ export function MealPlanSyncView({
     } catch (err) {
       setStatusMsg(
         err instanceof Error ? err.message : "Fehler beim Löschen."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteMealEntry(entry: MealPlanEntry) {
+    if (!isParent) return;
+    if (armedDeleteMealId !== entry.id) {
+      setArmedDeleteMealId(entry.id);
+      return;
+    }
+
+    setArmedDeleteMealId(null);
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      await deleteMealPlanEntry(supabase, session, entry.id);
+      setStatusMsg("Geplante Mahlzeit gelöscht.");
+      await onSaved();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error
+          ? err.message
+          : "Geplante Mahlzeit konnte nicht gelöscht werden."
       );
     } finally {
       setBusy(false);
@@ -585,7 +612,15 @@ export function MealPlanSyncView({
         />
       )}
 
-      <PlannedMealsList entries={mealPlanEntries} recipeById={recipeById} />
+      <PlannedMealsList
+        entries={mealPlanEntries}
+        recipeById={recipeById}
+        canDelete={isParent}
+        busy={busy}
+        armedDeleteMealId={armedDeleteMealId}
+        onDeleteMeal={(entry) => void handleDeleteMealEntry(entry)}
+        onClearArmedDelete={() => setArmedDeleteMealId(null)}
+      />
     </section>
   );
 }

@@ -377,6 +377,23 @@ export async function clearCheckedShoppingItems(
   if (error) throw error;
 }
 
+export async function deleteMealPlanEntry(
+  supabase: SupabaseClient,
+  session: LinkedMemberSession,
+  entryId: string
+): Promise<void> {
+  if (session.role === "child") {
+    throw new Error("Nur Eltern können geplante Mahlzeiten löschen.");
+  }
+
+  const { error } = await supabase
+    .from("meal_plan_entries")
+    .delete()
+    .eq("id", entryId);
+
+  if (error) throw error;
+}
+
 export async function upsertShoppingStore(
   supabase: SupabaseClient,
   session: LinkedMemberSession,

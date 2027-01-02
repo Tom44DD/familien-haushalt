@@ -219,12 +219,7 @@ export function CheeseTrackerView({
       return;
     }
 
-    const confirmed = window.confirm(
-      `Käse-Eintrag „${entry.name}“ wirklich endgültig löschen?`
-    );
     setArmedDeleteId(null);
-    if (!confirmed) return;
-
     setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);

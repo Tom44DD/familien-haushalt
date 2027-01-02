@@ -73,7 +73,7 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
 
-  // Doppelte Löschbestätigung
+  // 2-Klick-Löschen (ohne System-Pop-up)
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
   const [clearArmed, setClearArmed] = useState(false);
 
@@ -213,6 +213,7 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
   function startEdit(item: ShoppingItem) {
     if (isChild) return;
     setArmedDeleteId(null);
+    setClearArmed(false);
     setEditingId(item.id);
     setEditDraft({
       name: item.name,
@@ -274,16 +275,13 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
     if (isChild) return;
     if (armedDeleteId !== item.id) {
       setArmedDeleteId(item.id);
+      setClearArmed(false);
       return;
     }
 
-    const confirmed = window.confirm(
-      `Eintrag „${item.name}“ wirklich endgültig von der Einkaufsliste löschen?`
-    );
     setArmedDeleteId(null);
-    if (!confirmed) return;
-
     setBusyId(item.id);
+    setErrorMsg(null);
     try {
       await deleteShoppingItem(supabase, session, item.id);
       if (editingId === item.id) {
@@ -306,16 +304,13 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
     if (isChild || checkedItems.length === 0) return;
     if (!clearArmed) {
       setClearArmed(true);
+      setArmedDeleteId(null);
       return;
     }
 
-    const confirmed = window.confirm(
-      `Alle ${checkedItems.length} abgehakten Einträge wirklich endgültig löschen?`
-    );
     setClearArmed(false);
-    if (!confirmed) return;
-
     setBusyId("clear-checked");
+    setErrorMsg(null);
     try {
       await clearCheckedShoppingItems(supabase, session);
       await loadData();
@@ -699,11 +694,6 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
                                 onClick={() =>
                                   void handleDeleteWithDoubleConfirm(item)
                                 }
-                                onBlur={() => {
-                                  if (armedDeleteId === item.id) {
-                                    setArmedDeleteId(null);
-                                  }
-                                }}
                                 className={`rounded-md border px-2 py-1 text-xs transition-colors ${
                                   armedDeleteId === item.id
                                     ? "border-rose-400 bg-rose-500/25 font-medium text-rose-100"
@@ -784,11 +774,6 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
                       type="button"
                       disabled={busyId === item.id}
                       onClick={() => void handleDeleteWithDoubleConfirm(item)}
-                      onBlur={() => {
-                        if (armedDeleteId === item.id) {
-                          setArmedDeleteId(null);
-                        }
-                      }}
                       className={`text-xs ${
                         armedDeleteId === item.id
                           ? "font-medium text-rose-300"
