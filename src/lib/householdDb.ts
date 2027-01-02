@@ -186,6 +186,53 @@ function mergeStreakGoalPauseFields(
   });
 }
 
+function mergeStreakGoalsWithRemote(
+  localGoals: StreakGoal[],
+  remoteGoals: StreakGoal[]
+): StreakGoal[] {
+  if (remoteGoals.length === 0) return localGoals;
+  if (localGoals.length === 0) return remoteGoals;
+
+  const remoteById = new Map(remoteGoals.map((g) => [g.id, g]));
+  const merged = localGoals.map((local) => {
+    const remote = remoteById.get(local.id) as StreakGoalWithPause | undefined;
+    if (!remote) return local;
+    const l = local as StreakGoalWithPause;
+
+    const claimedMilestones = Array.from(
+      new Set([
+        ...(remote.claimedMilestones ?? []),
+        ...(l.claimedMilestones ?? []),
+      ])
+    ).sort((a, b) => a - b);
+
+    const claimedAt =
+      l.claimedAt && remote.claimedAt
+        ? l.claimedAt > remote.claimedAt
+          ? l.claimedAt
+          : remote.claimedAt
+        : l.claimedAt ?? remote.claimedAt;
+
+    return {
+      ...remote,
+      ...local,
+      claimedAt,
+      claimedMilestones,
+      milestoneRewards: {
+        ...(remote.milestoneRewards ?? {}),
+        ...(l.milestoneRewards ?? {}),
+      },
+    } as StreakGoal;
+  });
+
+  for (const remote of remoteGoals) {
+    if (!merged.some((g) => g.id === remote.id)) {
+      merged.push(remote);
+    }
+  }
+  return merged;
+}
+
 function buildSanitizedStreakGoals(
   memberRows: MemberRow[],
   rawStreakGoals: unknown
@@ -435,7 +482,7 @@ export async function fetchHouseholdStateFromSupabase(
   const localStreakGoals = localFallback.streakGoals ?? [];
   const streakGoals =
     metaRow && Array.isArray(metaRow.streak_goals)
-      ? remoteStreakGoals
+      ? mergeStreakGoalsWithRemote(localStreakGoals, remoteStreakGoals)
       : localStreakGoals.length > remoteStreakGoals.length
         ? localStreakGoals
         : remoteStreakGoals;
@@ -680,6 +727,8 @@ export async function saveHouseholdStateToSupabase(
   await syncTableRows(supabase, "redemptions", redemptionRows, !isChildSession);
 
   if (isChildSession) {
+    // Kind-Sessions dürfen die globale household_state-Meta-Zeile nicht überschreiben;
+    // Claim-Stände bleiben bis zum Eltern-Sync lokal erhalten und werden beim Laden gemerged.
     return;
   }
 

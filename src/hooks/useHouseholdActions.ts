@@ -279,6 +279,15 @@ export function useHouseholdActions({
     [commitState, isParent]
   );
 
+  const runForChildOrParent = useCallback(
+    (updater: (prev: HouseholdState, now: string) => HouseholdState) => {
+      if (!isParent && !childMember) return;
+      const now = new Date().toISOString();
+      void commitState((prev) => updater(prev, now));
+    },
+    [childMember, commitState, isParent]
+  );
+
   const saveCustomRewardItem = useCallback(
     (item: RewardCatalogItem) =>
       runParent((prev, now) =>
@@ -502,20 +511,20 @@ export function useHouseholdActions({
 
   const claimStreakGoalBonus = useCallback(
     (goalId: string) =>
-      runParent((prev, now) =>
+      runForChildOrParent((prev, now) =>
         applyClaimStreakGoalBonus(prev, actor, goalId, now, {
           resetCycle: true,
         })
       ),
-    [actor, runParent]
+    [actor, runForChildOrParent]
   );
 
   const claimStreakMilestoneBonus = useCallback(
     (goalId: string, milestoneDays: number) =>
-      runParent((prev, now) =>
+      runForChildOrParent((prev, now) =>
         applyClaimStreakMilestoneBonus(prev, actor, goalId, milestoneDays, now)
       ),
-    [actor, runParent]
+    [actor, runForChildOrParent]
   );
 
   const skipTaskToday = useCallback(

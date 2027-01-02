@@ -54,8 +54,8 @@ interface StreakGoalsCardProps {
     }
   ) => void;
   onDeleteGoal: (goalId: string) => void;
-  onClaimBonus: (goalId: string) => void;
-  onClaimMilestone?: (goalId: string, milestoneDays: number) => void;
+  onClaimBonus: (goalId: string) => void | Promise<void>;
+  onClaimMilestone?: (goalId: string, milestoneDays: number) => void | Promise<void>;
 }
 
 const DEFAULT_MILESTONES = [7, 14, 30];
@@ -156,6 +156,8 @@ export function StreakGoalsCard({
   >({});
   const [creating, setCreating] = useState(false);
   const [pauseTarget, setPauseTarget] = useState<PauseTarget | null>(null);
+  const [claimingKey, setClaimingKey] = useState<string | null>(null);
+  const [claimFeedback, setClaimFeedback] = useState<string | null>(null);
 
   const taskById = useMemo(() => {
     const map = new Map<string, ChoreTask>();
@@ -204,6 +206,27 @@ export function StreakGoalsCard({
     if (!editingGoal) return DEFAULT_MILESTONES;
     return parseMilestonesInput(milestonesText, editingGoal.targetDays || 7);
   }, [editingGoal, milestonesText]);
+
+  async function triggerClaim(
+    key: string,
+    fn?: () => void | Promise<void>
+  ) {
+    if (!fn || claimingKey) return;
+    setClaimingKey(key);
+    setClaimFeedback(null);
+    try {
+      await fn();
+      setClaimFeedback("Bonus wird verbucht…");
+    } catch (err) {
+      setClaimFeedback(
+        err instanceof Error
+          ? err.message
+          : "Bonus konnte nicht abgeholt werden."
+      );
+    } finally {
+      window.setTimeout(() => setClaimingKey(null), 400);
+    }
+  }
 
   function buildRewardMap(
     daysList: number[],
@@ -458,6 +481,12 @@ export function StreakGoalsCard({
         </div>
       )}
 
+      {claimFeedback && (
+        <div className="mt-3 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+          {claimFeedback}
+        </div>
+      )}
+
       {goals.length === 0 ? (
         <p className="mt-3 text-xs text-slate-400">
           Noch keine Streak-Ziele aktiv. Übernimm eine Vorlage mit Streak aus dem Katalog oder lege ein Ziel an.
@@ -513,6 +542,7 @@ export function StreakGoalsCard({
               Math.round((currentCount / Math.max(1, maxMilestone)) * 100)
             );
             const canClaimBase = !goal.claimedAt && currentCount >= goal.targetDays;
+            const baseClaimKey = `base-${goal.id}`;
 
             return (
               <div
@@ -560,10 +590,17 @@ export function StreakGoalsCard({
                     {canClaimBase && (
                       <button
                         type="button"
-                        onClick={() => onClaimBonus(goal.id)}
-                        className="rounded bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                        disabled={claimingKey === baseClaimKey}
+                        onClick={() =>
+                          void triggerClaim(baseClaimKey, () =>
+                            onClaimBonus(goal.id)
+                          )
+                        }
+                        className="touch-manipulation rounded bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
                       >
-                        Bonus holen
+                        {claimingKey === baseClaimKey
+                          ? "Wird geholt…"
+                          : "Bonus holen"}
                       </button>
                     )}
                     {isParent && (
@@ -626,15 +663,25 @@ export function StreakGoalsCard({
                       );
                     }
 
-                    if (isReached && isParent && onClaimMilestone) {
+                    const canClaimMilestone =
+                      isReached && !isGoalPaused && Boolean(onClaimMilestone);
+                    if (canClaimMilestone) {
+                      const msClaimKey = `ms-${goal.id}-${days}`;
                       return (
                         <button
                           key={days}
                           type="button"
-                          onClick={() => onClaimMilestone(goal.id, days)}
-                          className="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                          disabled={claimingKey === msClaimKey}
+                          onClick={() =>
+                            void triggerClaim(msClaimKey, () =>
+                              onClaimMilestone?.(goal.id, days)
+                            )
+                          }
+                          className="touch-manipulation rounded bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
                         >
-                          {days}d holen ({amountLabel})
+                          {claimingKey === msClaimKey
+                            ? "…"
+                            : `${days}d holen (${amountLabel})`}
                         </button>
                       );
                     }

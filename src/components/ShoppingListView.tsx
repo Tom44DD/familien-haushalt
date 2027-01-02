@@ -15,6 +15,10 @@ import {
   updateShoppingItem,
 } from "@/lib/shoppingDb";
 import {
+  buildShoppingSuggestions,
+  type ShoppingSuggestion,
+} from "@/lib/shoppingSuggestions";
+import {
   AISLE_LABELS_DE,
   DEFAULT_AISLE_ORDER,
   type PantryItem,
@@ -68,6 +72,8 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
   const [category, setCategory] = useState<ShoppingAisleKey>("produce");
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
 
   // Bearbeiten-Zustand
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -149,12 +155,26 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
     [bundle.pantryItems]
   );
 
+  const inputSuggestions = useMemo(
+    () => buildShoppingSuggestions(bundle.pantryItems, bundle.items, name, 6),
+    [bundle.pantryItems, bundle.items, name]
+  );
+
+  function applySuggestion(suggestion: ShoppingSuggestion) {
+    setName(suggestion.name);
+    setUnit(suggestion.unit);
+    setCategory(suggestion.category);
+    setSuggestionsOpen(false);
+    setActiveSuggestionIdx(0);
+  }
+
   async function handleAddItem(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
 
     setSubmitting(true);
+    setSuggestionsOpen(false);
     setErrorMsg(null);
     try {
       await createShoppingItem(supabase, session, {
@@ -356,7 +376,6 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 p-4 text-slate-100">
-      {/* Kopfzeile + Markt-Auswahl */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-100">
@@ -394,22 +413,88 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
         </div>
       )}
 
-      {/* Neuer Eintrag */}
       <form
         onSubmit={handleAddItem}
         className="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3"
       >
         <div className="flex flex-wrap gap-2">
-          <input
-            type="text"
-            placeholder={
-              isChild ? "Wunsch für den Einkauf…" : "Artikel hinzufügen…"
-            }
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
-            className="min-w-[160px] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
-          />
+          <div className="relative min-w-[160px] flex-1">
+            <input
+              type="text"
+              placeholder={
+                isChild ? "Wunsch für den Einkauf…" : "Artikel hinzufügen…"
+              }
+              value={name}
+              onFocus={() => setSuggestionsOpen(true)}
+              onBlur={() => {
+                window.setTimeout(() => setSuggestionsOpen(false), 120);
+              }}
+              onChange={(e) => {
+                setName(e.target.value);
+                setSuggestionsOpen(true);
+                setActiveSuggestionIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (!suggestionsOpen || inputSuggestions.length === 0) return;
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((idx) =>
+                    idx + 1 >= inputSuggestions.length ? 0 : idx + 1
+                  );
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((idx) =>
+                    idx - 1 < 0 ? inputSuggestions.length - 1 : idx - 1
+                  );
+                } else if (e.key === "Enter" && e.altKey) {
+                  e.preventDefault();
+                  applySuggestion(inputSuggestions[activeSuggestionIdx]);
+                } else if (e.key === "Escape") {
+                  setSuggestionsOpen(false);
+                }
+              }}
+              required
+              autoComplete="off"
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+            />
+
+            {suggestionsOpen && inputSuggestions.length > 0 && (
+              <ul
+                role="listbox"
+                className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-lg"
+              >
+                {inputSuggestions.map((suggestion, idx) => {
+                  const active = idx === activeSuggestionIdx;
+                  return (
+                    <li key={suggestion.key}>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applySuggestion(suggestion);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm transition-colors ${
+                          active
+                            ? "bg-emerald-500/20 text-emerald-100"
+                            : "text-slate-100 hover:bg-slate-800"
+                        }`}
+                      >
+                        <span className="truncate font-medium">
+                          {suggestion.name}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-slate-400">
+                          {AISLE_LABELS_DE[suggestion.category]} ·{" "}
+                          {suggestion.unit} ·{" "}
+                          {suggestion.source === "pantry" ? "Vorrat" : "Verlauf"}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
           <input
             type="number"
             step="0.1"
@@ -460,7 +545,6 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
         </div>
       </form>
 
-      {/* Schnell-Auswahl: Immer wieder gebraucht */}
       {stapleSuggestions.length > 0 && (
         <div className="flex flex-col gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -482,7 +566,6 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
         </div>
       )}
 
-      {/* Offene Einträge nach Gang-Reihenfolge */}
       {groupedOpenItems.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-700 p-6 text-center text-sm text-slate-400">
           Alles erledigt – die Einkaufsliste ist leer.
@@ -718,7 +801,6 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
         </div>
       )}
 
-      {/* Abgehakte Einträge */}
       {checkedItems.length > 0 && (
         <section className="flex flex-col gap-2 border-t border-slate-800 pt-4">
           <div className="flex items-center justify-between">
@@ -734,9 +816,7 @@ export function ShoppingListView({ supabase, session }: ShoppingListViewProps) {
                   clearArmed ? "text-rose-300" : "text-rose-400"
                 }`}
               >
-                {clearArmed
-                  ? "Wirklich alle löschen?"
-                  : "Abgehakte löschen"}
+                {clearArmed ? "Wirklich alle löschen?" : "Abgehakte löschen"}
               </button>
             )}
           </div>
